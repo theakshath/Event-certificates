@@ -1,4 +1,5 @@
 import csv
+import errno
 import hmac
 import io
 import json
@@ -521,7 +522,7 @@ def resolve_font_bytes(
     return None, bold, italic
 
 
-def cleanup_stale_files() -> None:
+def cleanup_stale_files(exclude_job_id: str | None = None) -> None:
     """Remove expired templates, fonts, recipient uploads, generated PDFs, ZIPs, and metadata."""
     now = time.time()
     ttl = RETENTION_SECONDS
@@ -568,30 +569,38 @@ def cleanup_stale_files() -> None:
             except OSError:
                 pass
 
-    # On Vercel (/tmp max 512 MB), evict oldest cached files if usage exceeds 180 MB
+    # On Vercel (/tmp max 512 MB, ~323 MB used by dependencies), keep storage under 80 MB
+    # and ensure at least 80 MB free space so active jobs never hit ENOSPC.
     if IS_VERCEL and STORAGE_ROOT.exists():
-        max_tmp = min(MAX_STORAGE_BYTES, 180 * 1024 * 1024)
+        max_tmp = min(MAX_STORAGE_BYTES, 80 * 1024 * 1024)
         all_files = []
         total_size = 0
-        for folder in (ZIPS_DIR, GENERATED_PDFS_DIR, RECIPIENTS_DIR, TEMPLATES_DIR, TMP_DIR):
+        for folder in (ZIPS_DIR, GENERATED_PDFS_DIR, RECIPIENTS_DIR, TEMPLATES_DIR, TMP_DIR, META_DIR):
             if not folder.exists():
                 continue
             for p in folder.rglob("*"):
                 if p.is_file():
+                    if exclude_job_id and exclude_job_id in p.name:
+                        continue
                     try:
                         st = p.stat()
                         all_files.append((st.st_mtime, st.st_size, p))
                         total_size += st.st_size
                     except OSError:
                         pass
-        if total_size > max_tmp:
+        try:
+            free_bytes = shutil.disk_usage(STORAGE_ROOT).free
+        except OSError:
+            free_bytes = max_tmp
+        if total_size > max_tmp or free_bytes < 80 * 1024 * 1024:
             all_files.sort(key=lambda item: item[0])
             for _, fsize, fpath in all_files:
-                if total_size <= max_tmp * 0.7:
+                if total_size <= max_tmp * 0.5 and free_bytes >= 90 * 1024 * 1024:
                     break
                 try:
                     fpath.unlink()
                     total_size -= fsize
+                    free_bytes += fsize
                 except OSError:
                     pass
 
@@ -1833,7 +1842,7 @@ def get_fallback_unicode_font(text: str) -> fitz.Font:
     return fitz.Font("helv")
 
 
-BATCH_CHUNK_SIZE = int(os.environ.get("BATCH_CHUNK_SIZE", "100"))
+BATCH_CHUNK_SIZE = int(os.environ.get("BATCH_CHUNK_SIZE", "50" if IS_VERCEL else "100"))
 BATCH_META_FLUSH_EVERY = 25
 
 
@@ -2021,7 +2030,7 @@ def generate_from_context(ctx: PreparedTemplateContext, recipient_name: str) -> 
             draw.text((tx, ty), recipient_name, font=pil_font, fill=ctx.fill_rgb, stroke_width=stroke_w, stroke_fill=ctx.fill_rgb)
 
         img_out = io.BytesIO()
-        bg_img.save(img_out, format="JPEG", quality=93, subsampling=0)
+        bg_img.save(img_out, format="JPEG", quality=85, optimize=True)
         composited_jpg = img_out.getvalue()
 
         out_doc = fitz.open()
@@ -2146,7 +2155,10 @@ def _update_job_state(job_id: str, flush: bool = False, **fields) -> None:
             return
         job.update(fields)
         if flush:
-            save_meta("jobs", job_id, job)
+            try:
+                save_meta("jobs", job_id, job)
+            except OSError:
+                logger.warning("Could not flush job metadata for %s", job_id)
 
 
 def _is_job_cancelled(job_id: str) -> bool:
@@ -3071,6 +3083,13 @@ def _process_job_chunk(job_id: str, chunk_size: int = BATCH_CHUNK_SIZE) -> dict:
         job["zip_path"] = str(zip_path) if generated_count > 0 else None
         job["zip_key"] = zip_key if generated_count > 0 else None
         job["completed_at"] = time.time()
+        # Clean up temporary template/font copies for this completed job
+        for tmp_key in (batch_cfg.get("template_key"), batch_cfg.get("custom_font_key")):
+            if tmp_key:
+                try:
+                    STORAGE.delete(tmp_key, blob_url=batch_cfg.get("template_locator"))
+                except Exception:
+                    pass
     else:
         job["status"] = "processing"
         job["stage"] = "generating"
@@ -3354,12 +3373,24 @@ def generate_batch_step(job_id: str):
     """Process the next chunk of certificates for an active chunked generation job."""
     if not re.fullmatch(r"[a-f0-9]{32}", job_id):
         return jsonify({"error": "Invalid job ID."}), 400
+    cleanup_stale_files(exclude_job_id=job_id)
     try:
         snapshot = _process_job_chunk(job_id, chunk_size=BATCH_CHUNK_SIZE)
         snapshot["chunked"] = True
         return jsonify(snapshot)
     except KeyError:
         return jsonify({"error": "Job not found or expired."}), 404
+    except OSError as exc:
+        logger.exception("Storage/OS error during chunked batch step for job %s", job_id)
+        if getattr(exc, "errno", None) == errno.ENOSPC:
+            cleanup_stale_files()
+            return jsonify({
+                "error": (
+                    "Serverless temporary storage (/tmp) is full for this batch size. "
+                    "Please try a smaller batch or configure Vercel Blob storage."
+                )
+            }), 507
+        return jsonify({"error": f"Storage error during batch generation: {exc}"}), 500
     except Exception:
         logger.exception("Chunked batch step failed for job %s", job_id)
         _update_job_state(
