@@ -440,38 +440,58 @@ class CertificatePersonalizerTests(unittest.TestCase):
             "Minimal",
         }
         self.assertTrue(expected_cats.issubset(set(data["categories"])))
-        self.assertGreaterEqual(len(data["fonts"]), 7)
+        self.assertGreaterEqual(len(data["fonts"]), 14)
 
-        # 2. Verify serving real TTF file for first font
+        # Verify every category has at least 2 real fonts and all font files load with HTTP 200
+        for cat in expected_cats:
+            cat_fonts = [f for f in data["fonts"] if f["category"] == cat]
+            self.assertGreaterEqual(len(cat_fonts), 2, f"Category {cat} missing fonts")
+
+        for f_entry in data["fonts"]:
+            f_res = self.client.get(f_entry["file_url"])
+            self.assertEqual(f_res.status_code, 200, f"Font file 404 for {f_entry['id']}")
+            self.assertGreater(len(f_res.data), 1000)
+
         first_font = data["fonts"][0]
-        f_res = self.client.get(first_font["file_url"])
-        self.assertEqual(f_res.status_code, 200)
-        self.assertGreater(len(f_res.data), 1000)
 
-        # 3. Upload custom TTF font and verify it appears in /api/fonts
-        sample_ttf = Path(r"C:\Windows\Fonts\arial.ttf")
-        if sample_ttf.exists():
+        # 3. Upload custom TTF and WOFF fonts and verify they appear in /api/fonts
+        bundled_ttf = Path(__file__).resolve().parent / "fonts" / "Lato-Regular.ttf"
+        if bundled_ttf.exists():
             up = self.client.post(
                 "/upload-font",
-                data={"font": (io.BytesIO(sample_ttf.read_bytes()), "custom_test.ttf")},
+                data={"font": (io.BytesIO(bundled_ttf.read_bytes()), "custom_test.ttf")},
                 content_type="multipart/form-data",
             )
             self.assertEqual(up.status_code, 200, up.get_json())
-            up_data = up.get_json()
-            self.assertEqual(up_data["category"], "Custom Uploaded")
+            self.assertEqual(up.get_json()["category"], "Custom Uploaded")
+
+            # Also test WOFF upload conversion
+            from fontTools.ttLib import TTFont
+            tt = TTFont(io.BytesIO(bundled_ttf.read_bytes()))
+            tt.flavor = "woff"
+            woff_buf = io.BytesIO()
+            tt.save(woff_buf)
+            tt.close()
+            up_woff = self.client.post(
+                "/upload-font",
+                data={"font": (io.BytesIO(woff_buf.getvalue()), "custom_test.woff")},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(up_woff.status_code, 200, up_woff.get_json())
             cat_res = self.client.get("/api/fonts").get_json()
             self.assertIn("Custom Uploaded", cat_res["categories"])
 
-        # 4. Generate PDF using selected gallery font_id + bold + italic
+        # 4. Generate PDF using selected gallery font_id + bold + italic + letter_spacing
         tid = self._upload_valid_template()
         gen = self.client.post(
             "/generate",
             data={
                 "template_id": tid,
-                "names_text": "Priya Sharma\nಪ್ರಿಯಾ ಶರ್ಮಾ",
+                "names_text": "Akshath CH\nಪ್ರಿಯಾ ಶರ್ಮಾ",
                 "font_id": first_font["id"],
                 "bold": "true",
                 "italic": "true",
+                "letter_spacing": "2.5",
             },
             content_type="multipart/form-data",
         )

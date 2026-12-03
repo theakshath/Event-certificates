@@ -12,3 +12,5 @@ outputs/
 *.zip
 .vercel/
 *.log
+
+.vercel

@@ -225,6 +225,9 @@ def list_meta(kind: str) -> list[dict]:
             continue
     return items
 
+BUNDLED_FONTS_DIR = BASE_DIR / "fonts"
+ALLOWED_FONT_EXTENSIONS = {".ttf", ".otf", ".woff", ".woff2"}
+
 FONT_CATEGORIES = [
     "Elegant Script",
     "Handwriting",
@@ -238,253 +241,192 @@ FONT_CATEGORIES = [
 CURATED_FONT_CATALOG = [
     # Elegant Script
     {
-        "id": "edwardian_script",
-        "name": "Edwardian Script",
+        "id": "great_vibes",
+        "name": "Great Vibes",
         "category": "Elegant Script",
-        "variants": {"regular": r"C:\Windows\Fonts\ITCEDSCR.TTF"},
+        "variants": {
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "GreatVibes-Regular.ttf"),
+                r"C:\Windows\Fonts\ITCEDSCR.TTF",
+            ]
+        },
     },
     {
-        "id": "french_script",
-        "name": "French Script MT",
+        "id": "alex_brush",
+        "name": "Alex Brush",
         "category": "Elegant Script",
-        "variants": {"regular": r"C:\Windows\Fonts\FRSCRIPT.TTF"},
-    },
-    {
-        "id": "palace_script",
-        "name": "Palace Script MT",
-        "category": "Elegant Script",
-        "variants": {"regular": r"C:\Windows\Fonts\PALSCRI.TTF"},
+        "variants": {
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "AlexBrush-Regular.ttf"),
+                r"C:\Windows\Fonts\FRSCRIPT.TTF",
+            ]
+        },
     },
     # Handwriting
     {
-        "id": "segoe_script",
-        "name": "Segoe Script",
+        "id": "dancing_script",
+        "name": "Dancing Script",
         "category": "Handwriting",
         "variants": {
-            "regular": r"C:\Windows\Fonts\segoesc.ttf",
-            "bold": r"C:\Windows\Fonts\segoescb.ttf",
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "DancingScript-Regular.ttf"),
+                r"C:\Windows\Fonts\segoesc.ttf",
+            ]
         },
     },
     {
-        "id": "lucida_handwriting",
-        "name": "Lucida Handwriting",
+        "id": "caveat",
+        "name": "Caveat",
         "category": "Handwriting",
-        "variants": {"regular": r"C:\Windows\Fonts\LHANDW.TTF"},
-    },
-    {
-        "id": "ink_free",
-        "name": "Ink Free",
-        "category": "Handwriting",
-        "variants": {"regular": r"C:\Windows\Fonts\Inkfree.ttf"},
+        "variants": {
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "Caveat-Regular.ttf"),
+                r"C:\Windows\Fonts\Inkfree.ttf",
+            ]
+        },
     },
     # Calligraphy
     {
-        "id": "lucida_calligraphy",
-        "name": "Lucida Calligraphy",
+        "id": "sacramento",
+        "name": "Sacramento",
         "category": "Calligraphy",
-        "variants": {"regular": r"C:\Windows\Fonts\LCALLIG.TTF"},
+        "variants": {
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "Sacramento-Regular.ttf"),
+                r"C:\Windows\Fonts\LCALLIG.TTF",
+            ]
+        },
     },
     {
-        "id": "monotype_corsiva",
-        "name": "Monotype Corsiva",
+        "id": "parisienne",
+        "name": "Parisienne",
         "category": "Calligraphy",
-        "variants": {"regular": r"C:\Windows\Fonts\MTCORSVA.TTF"},
-    },
-    {
-        "id": "vivaldi",
-        "name": "Vivaldi",
-        "category": "Calligraphy",
-        "variants": {"regular": r"C:\Windows\Fonts\VIVALDII.TTF"},
+        "variants": {
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "Parisienne-Regular.ttf"),
+                r"C:\Windows\Fonts\MTCORSVA.TTF",
+            ]
+        },
     },
     # Classic Serif
     {
-        "id": "garamond",
-        "name": "Garamond",
+        "id": "eb_garamond",
+        "name": "EB Garamond",
         "category": "Classic Serif",
         "variants": {
-            "regular": r"C:\Windows\Fonts\GARA.TTF",
-            "bold": r"C:\Windows\Fonts\GARABD.TTF",
-            "italic": r"C:\Windows\Fonts\GARAIT.TTF",
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "EBGaramond-Regular.ttf"),
+                r"C:\Windows\Fonts\GARA.TTF",
+            ],
+            "italic": [
+                str(BUNDLED_FONTS_DIR / "EBGaramond-Italic.ttf"),
+                r"C:\Windows\Fonts\GARAIT.TTF",
+            ],
         },
     },
     {
-        "id": "palatino",
-        "name": "Palatino Linotype",
+        "id": "playfair_display",
+        "name": "Playfair Display",
         "category": "Classic Serif",
         "variants": {
-            "regular": r"C:\Windows\Fonts\pala.ttf",
-            "bold": r"C:\Windows\Fonts\palab.ttf",
-            "italic": r"C:\Windows\Fonts\palai.ttf",
-            "bold_italic": r"C:\Windows\Fonts\palabi.ttf",
+            "regular": [
+                str(BUNDLED_FONTS_DIR / "PlayfairDisplay-Regular.ttf"),
+                r"C:\Windows\Fonts\pala.ttf",
+            ],
+            "italic": [
+                str(BUNDLED_FONTS_DIR / "PlayfairDisplay-Italic.ttf"),
+                r"C:\Windows\Fonts\palai.ttf",
+            ],
         },
-    },
-    {
-        "id": "baskerville",
-        "name": "Baskerville Old Face",
-        "category": "Classic Serif",
-        "variants": {"regular": r"C:\Windows\Fonts\BASKVILL.TTF"},
     },
     # Modern Sans Serif
     {
-        "id": "segoe_ui",
-        "name": "Segoe UI",
+        "id": "poppins",
+        "name": "Poppins",
         "category": "Modern Sans Serif",
         "variants": {
-            "regular": r"C:\Windows\Fonts\segoeui.ttf",
-            "bold": r"C:\Windows\Fonts\segoeuib.ttf",
-            "italic": r"C:\Windows\Fonts\segoeuii.ttf",
-            "bold_italic": r"C:\Windows\Fonts\segoeuiz.ttf",
+            "regular": str(BUNDLED_FONTS_DIR / "Poppins-Regular.ttf"),
+            "bold": str(BUNDLED_FONTS_DIR / "Poppins-Bold.ttf"),
+            "italic": str(BUNDLED_FONTS_DIR / "Poppins-Italic.ttf"),
         },
     },
     {
-        "id": "nirmala_unicode",
-        "name": "Nirmala UI (Unicode)",
+        "id": "lato",
+        "name": "Lato",
         "category": "Modern Sans Serif",
         "variants": {
-            "regular": r"C:\Windows\Fonts\NIRMALA.TTF",
-            "bold": r"C:\Windows\Fonts\NIRMALAB.TTF",
-        },
-    },
-    {
-        "id": "century_gothic",
-        "name": "Century Gothic",
-        "category": "Modern Sans Serif",
-        "variants": {
-            "regular": r"C:\Windows\Fonts\GOTHIC.TTF",
-            "bold": r"C:\Windows\Fonts\GOTHICB.TTF",
-            "italic": r"C:\Windows\Fonts\GOTHICI.TTF",
-            "bold_italic": r"C:\Windows\Fonts\GOTHICBI.TTF",
+            "regular": str(BUNDLED_FONTS_DIR / "Lato-Regular.ttf"),
+            "bold": str(BUNDLED_FONTS_DIR / "Lato-Bold.ttf"),
+            "italic": str(BUNDLED_FONTS_DIR / "Lato-Italic.ttf"),
         },
     },
     # Bold
     {
-        "id": "britannic_bold",
-        "name": "Britannic Bold",
-        "category": "Bold",
-        "variants": {"regular": r"C:\Windows\Fonts\BRITANIC.TTF"},
-    },
-    {
-        "id": "rockwell_extra_bold",
-        "name": "Rockwell Extra Bold",
-        "category": "Bold",
-        "variants": {"regular": r"C:\Windows\Fonts\ROCKEB.TTF"},
-    },
-    {
-        "id": "bodoni_black",
-        "name": "Bodoni MT Black",
+        "id": "montserrat_bold",
+        "name": "Montserrat Bold",
         "category": "Bold",
         "variants": {
-            "regular": r"C:\Windows\Fonts\BOD_BLAR.TTF",
-            "italic": r"C:\Windows\Fonts\BOD_BLAI.TTF",
+            "regular": str(BUNDLED_FONTS_DIR / "Montserrat-Bold.ttf"),
+        },
+    },
+    {
+        "id": "oswald_bold",
+        "name": "Oswald Bold",
+        "category": "Bold",
+        "variants": {
+            "regular": str(BUNDLED_FONTS_DIR / "Oswald-Bold.ttf"),
         },
     },
     # Minimal
     {
-        "id": "segoe_ui_light",
-        "name": "Segoe UI Light",
-        "category": "Minimal",
-        "variants": {"regular": r"C:\Windows\Fonts\segoeuil.ttf"},
-    },
-    {
-        "id": "candara_light",
-        "name": "Candara Light",
+        "id": "lato_light",
+        "name": "Lato Light",
         "category": "Minimal",
         "variants": {
-            "regular": r"C:\Windows\Fonts\Candaral.ttf",
-            "italic": r"C:\Windows\Fonts\Candarali.ttf",
+            "regular": str(BUNDLED_FONTS_DIR / "Lato-Light.ttf"),
+            "italic": str(BUNDLED_FONTS_DIR / "Lato-Italic.ttf"),
         },
     },
     {
-        "id": "dejavu_sans",
-        "name": "DejaVu Sans",
+        "id": "poppins_minimal",
+        "name": "Poppins Clean",
         "category": "Minimal",
         "variants": {
-            "regular": [
-                r"C:\Windows\Fonts\DejaVuSans.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            ],
-            "bold": [
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            ],
-        },
-    },
-    # Linux / Docker production open-source fonts (active when running in container)
-    {
-        "id": "eb_garamond_linux",
-        "name": "EB Garamond",
-        "category": "Classic Serif",
-        "variants": {
-            "regular": "/usr/share/fonts/opentype/ebgaramond/EBGaramond12-Regular.otf",
-            "bold": "/usr/share/fonts/opentype/ebgaramond/EBGaramond12-Bold.otf",
-            "italic": "/usr/share/fonts/opentype/ebgaramond/EBGaramond12-Italic.otf",
-        },
-    },
-    {
-        "id": "liberation_serif_linux",
-        "name": "Liberation Serif",
-        "category": "Classic Serif",
-        "variants": {
-            "regular": "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-            "bold": "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-            "italic": "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-            "bold_italic": "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
-        },
-    },
-    {
-        "id": "liberation_sans_linux",
-        "name": "Liberation Sans",
-        "category": "Modern Sans Serif",
-        "variants": {
-            "regular": "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "bold": "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            "italic": "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
-            "bold_italic": "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
-        },
-    },
-    {
-        "id": "noto_sans_linux",
-        "name": "Noto Sans (Unicode)",
-        "category": "Modern Sans Serif",
-        "variants": {
-            "regular": "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "bold": "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-        },
-    },
-    {
-        "id": "dejavu_serif_bold_linux",
-        "name": "DejaVu Serif Bold",
-        "category": "Bold",
-        "variants": {
-            "regular": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-        },
-    },
-    {
-        "id": "dancing_script_linux",
-        "name": "Dancing Script",
-        "category": "Elegant Script",
-        "variants": {
-            "regular": "/usr/share/fonts/truetype/dancing-script/DancingScript-Regular.ttf",
-            "bold": "/usr/share/fonts/truetype/dancing-script/DancingScript-Bold.ttf",
-        },
-    },
-    {
-        "id": "urw_chancery_linux",
-        "name": "URW Chancery L",
-        "category": "Calligraphy",
-        "variants": {
-            "regular": "/usr/share/fonts/opentype/urw-base35/Z01-MediumItalic.otf",
-        },
-    },
-    {
-        "id": "caveat_linux",
-        "name": "Caveat",
-        "category": "Handwriting",
-        "variants": {
-            "regular": "/usr/share/fonts/truetype/caveat/Caveat-Regular.ttf",
-            "bold": "/usr/share/fonts/truetype/caveat/Caveat-Bold.ttf",
+            "regular": str(BUNDLED_FONTS_DIR / "Poppins-Regular.ttf"),
+            "bold": str(BUNDLED_FONTS_DIR / "Poppins-Bold.ttf"),
+            "italic": str(BUNDLED_FONTS_DIR / "Poppins-Italic.ttf"),
         },
     },
 ]
+
+
+def normalize_font_bytes(font_bytes: bytes, ext: str) -> tuple[bytes, str]:
+    """
+    Validate TTF/OTF/WOFF/WOFF2 font bytes and convert WOFF/WOFF2 to TTF
+    so both PyMuPDF and Pillow can render them identically to the browser.
+    Returns (ttf_or_otf_bytes, display_name).
+    """
+    if ext in (".woff", ".woff2"):
+        try:
+            from fontTools.ttLib import TTFont
+            tt = TTFont(io.BytesIO(font_bytes))
+            tt.flavor = None
+            out = io.BytesIO()
+            tt.save(out)
+            tt.close()
+            converted = out.getvalue()
+            fitz_font = fitz.Font(fontbuffer=converted)
+            display_name = getattr(fitz_font, "name", None) or "Custom Font"
+            return converted, display_name
+        except Exception as exc:
+            raise ValueError(f"Invalid or corrupted {ext.upper()} font file: {exc}") from exc
+
+    try:
+        fitz_font = fitz.Font(fontbuffer=font_bytes)
+        display_name = getattr(fitz_font, "name", None) or "Custom Font"
+        return font_bytes, display_name
+    except Exception as exc:
+        raise ValueError(f"Invalid or corrupted {ext.upper()} font file.") from exc
 
 
 def _pick_existing_path(val) -> str | None:
@@ -1842,6 +1784,7 @@ def personalize_single_certificate(
     font_id: str | None = None,
     bold: bool = False,
     italic: bool = False,
+    letter_spacing: float = 0.0,
 ) -> bytes:
     """
     Create a single personalized certificate PDF from the original template bytes.
@@ -1948,7 +1891,21 @@ def personalize_single_certificate(
             )
 
             stroke_w = max(1, int(round(font_px * 0.03))) if needs_faux_bold else 0
-            draw.text((tx, ty), recipient_name, font=pil_font, fill=fill_rgb, stroke_width=stroke_w, stroke_fill=fill_rgb)
+            ls_px = float(letter_spacing or 0.0) * scale_x
+            if abs(ls_px) > 0.1 and len(recipient_name) > 1:
+                char_widths = [draw.textlength(ch, font=pil_font) for ch in recipient_name]
+                total_ls_w = sum(char_widths) + ls_px * (len(recipient_name) - 1)
+                if align == "left":
+                    cx_pos = px0 + pad_px
+                elif align == "right":
+                    cx_pos = px1 - pad_px - total_ls_w
+                else:
+                    cx_pos = px0 + (box_w_px - total_ls_w) / 2.0
+                for ch, cw in zip(recipient_name, char_widths):
+                    draw.text((cx_pos, ty), ch, font=pil_font, fill=fill_rgb, stroke_width=stroke_w, stroke_fill=fill_rgb)
+                    cx_pos += cw + ls_px
+            else:
+                draw.text((tx, ty), recipient_name, font=pil_font, fill=fill_rgb, stroke_width=stroke_w, stroke_fill=fill_rgb)
 
             img_out = io.BytesIO()
             bg_img.save(img_out, format="PNG", optimize=True)
@@ -2020,12 +1977,23 @@ def personalize_single_certificate(
                         fontsize = max(8.0, fontsize - 0.5)
                         text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
 
-                x_start = cx - (text_width / 2.0)
                 baseline_y = loc["origin_y"] - max(0.0, (target_size - fontsize) * 0.25)
-
-                tw = fitz.TextWriter(page.rect)
-                tw.append((x_start, baseline_y), recipient_name, font=font_obj, fontsize=fontsize)
-                tw.write_text(page, color=color_rgb)
+                ls_pt = float(letter_spacing or 0.0)
+                if abs(ls_pt) > 0.05 and len(recipient_name) > 1:
+                    char_ws = [font_obj.text_length(ch, fontsize=fontsize) for ch in recipient_name]
+                    total_w = sum(char_ws) + ls_pt * (len(recipient_name) - 1)
+                    x_start = cx - (total_w / 2.0)
+                    tw = fitz.TextWriter(page.rect)
+                    cur_x = x_start
+                    for ch, cw in zip(recipient_name, char_ws):
+                        tw.append((cur_x, baseline_y), ch, font=font_obj, fontsize=fontsize)
+                        cur_x += cw + ls_pt
+                    tw.write_text(page, color=color_rgb)
+                else:
+                    x_start = cx - (text_width / 2.0)
+                    tw = fitz.TextWriter(page.rect)
+                    tw.append((x_start, baseline_y), recipient_name, font=font_obj, fontsize=fontsize)
+                    tw.write_text(page, color=color_rgb)
 
         return doc.tobytes(garbage=3, deflate=True)
     finally:
@@ -2047,6 +2015,7 @@ def run_generation_job(
     font_id: str | None = None,
     bold: bool = False,
     italic: bool = False,
+    letter_spacing: float = 0.0,
 ) -> None:
     """Execute bulk PDF generation in per-job isolated storage and package into a ZIP archive."""
     zip_path = ZIPS_DIR / f"{job_id}.zip"
@@ -2076,6 +2045,7 @@ def run_generation_job(
                         font_id=font_id,
                         bold=bold,
                         italic=italic,
+                        letter_spacing=letter_spacing,
                     )
                     out_name = make_unique_pdf_filename(filename_prefix, name, used_filenames)
                     pdf_key = f"generated_pdfs/{job_id}/{out_name}"
@@ -2446,6 +2416,14 @@ def render_sample_preview():
     font_id = request.form.get("font_id", "").strip() or None
     bold = request.form.get("bold", "false").lower() == "true"
     italic = request.form.get("italic", "false").lower() == "true"
+    try:
+        letter_spacing = max(-4.0, min(20.0, float(request.form.get("letter_spacing", "0") or 0)))
+    except ValueError:
+        letter_spacing = 0.0
+    try:
+        letter_spacing = max(-4.0, min(20.0, float(request.form.get("letter_spacing", "0") or 0)))
+    except ValueError:
+        letter_spacing = 0.0
 
     try:
         rendered_pdf = personalize_single_certificate(
@@ -2461,6 +2439,7 @@ def render_sample_preview():
             font_id=font_id,
             bold=bold,
             italic=italic,
+            letter_spacing=letter_spacing,
         )
         doc = fitz.open(stream=rendered_pdf, filetype="pdf")
         try:
@@ -2550,31 +2529,33 @@ def upload_custom_font():
 
     safe_name = secure_filename(font_file.filename)
     ext = Path(safe_name).suffix.lower()
-    if ext not in (".ttf", ".otf"):
-        return jsonify({"error": "Unsupported font format. Please upload a .ttf or .otf file."}), 400
+    if ext not in ALLOWED_FONT_EXTENSIONS:
+        return jsonify({"error": "Unsupported font format. Please upload a .ttf, .otf, .woff, or .woff2 file."}), 400
 
-    font_bytes = font_file.read()
-    if not font_bytes:
+    raw_font_bytes = font_file.read()
+    if not raw_font_bytes:
         return jsonify({"error": "The uploaded font file is empty."}), 400
-    if len(font_bytes) > MAX_FONT_BYTES:
+    if len(raw_font_bytes) > MAX_FONT_BYTES:
         return jsonify({"error": f"Font file exceeds {format_bytes(MAX_FONT_BYTES)} limit."}), 400
 
     try:
-        fitz_font = fitz.Font(fontbuffer=font_bytes)
-        display_name = getattr(fitz_font, "name", None) or Path(safe_name).stem
-    except Exception:
-        return jsonify({"error": "Invalid or corrupted TTF/OTF font file."}), 400
+        font_bytes, display_name = normalize_font_bytes(raw_font_bytes, ext)
+        if not display_name or display_name == "Custom Font":
+            display_name = Path(safe_name).stem
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
+    stored_ext = ".otf" if ext == ".otf" else ".ttf"
     font_id = f"custom_{uuid.uuid4().hex[:16]}"
-    font_key = f"fonts/{font_id}{ext}"
-    font_locator = STORAGE.put_bytes(font_key, font_bytes, content_type="font/otf" if ext == ".otf" else "font/ttf")
+    font_key = f"fonts/{font_id}{stored_ext}"
+    font_locator = STORAGE.put_bytes(font_key, font_bytes, content_type="font/otf" if stored_ext == ".otf" else "font/ttf")
 
     font_meta = {
         "id": font_id,
-        "path": str(FONTS_DIR / f"{font_id}{ext}"),
+        "path": str(FONTS_DIR / f"{font_id}{stored_ext}"),
         "storage_key": font_key,
         "locator": font_locator,
-        "filename": safe_name,
+        "filename": f"{Path(safe_name).stem}{stored_ext}",
         "name": display_name,
         "size_bytes": len(font_bytes),
         "created_at": time.time(),
@@ -2726,22 +2707,22 @@ def generate_certificates():
             "error": f"Maximum batch limit is {MAX_BATCH_SIZE} recipients. You provided {len(names)}."
         }), 400
 
-    # Optional custom font validation
+    # Optional custom font validation (TTF, OTF, WOFF, WOFF2)
     custom_font_bytes: bytes | None = None
     font_file = request.files.get("font")
     if font_file and font_file.filename:
         font_ext = Path(font_file.filename).suffix.lower()
-        if font_ext not in (".ttf", ".otf"):
-            return jsonify({"error": "Unsupported font format. Please upload a .ttf or .otf font file."}), 400
-        custom_font_bytes = font_file.read()
-        if not custom_font_bytes:
+        if font_ext not in ALLOWED_FONT_EXTENSIONS:
+            return jsonify({"error": "Unsupported font format. Please upload a .ttf, .otf, .woff, or .woff2 font file."}), 400
+        raw_font_bytes = font_file.read()
+        if not raw_font_bytes:
             return jsonify({"error": "The uploaded font file is empty."}), 400
-        if len(custom_font_bytes) > MAX_FONT_BYTES:
+        if len(raw_font_bytes) > MAX_FONT_BYTES:
             return jsonify({"error": f"Font file exceeds {format_bytes(MAX_FONT_BYTES)} limit."}), 400
         try:
-            fitz.Font(fontbuffer=custom_font_bytes)
-        except Exception:
-            return jsonify({"error": "Invalid or corrupted TTF/OTF font file."}), 400
+            custom_font_bytes, _ = normalize_font_bytes(raw_font_bytes, font_ext)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
 
     filename_prefix = request.form.get("filename_prefix", "certificate").strip() or "certificate"
     auto_fit = request.form.get("auto_fit", "true").lower() != "false"
@@ -2787,6 +2768,10 @@ def generate_certificates():
     font_id = request.form.get("font_id", "").strip() or None
     bold = request.form.get("bold", "false").lower() == "true"
     italic = request.form.get("italic", "false").lower() == "true"
+    try:
+        letter_spacing = max(-4.0, min(20.0, float(request.form.get("letter_spacing", "0") or 0)))
+    except ValueError:
+        letter_spacing = 0.0
 
     job_id = uuid.uuid4().hex
     download_token = secrets.token_urlsafe(24)
@@ -2836,6 +2821,7 @@ def generate_certificates():
                 font_id,
                 bold,
                 italic,
+                letter_spacing,
             ),
             daemon=True,
         )
@@ -2862,6 +2848,7 @@ def generate_certificates():
         font_id,
         bold,
         italic,
+        letter_spacing,
     )
 
     with STATE_LOCK:

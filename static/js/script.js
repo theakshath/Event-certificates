@@ -140,6 +140,7 @@
     alignmentSelect: document.getElementById("alignmentSelect"),
     boldToggleBtn: document.getElementById("boldToggleBtn"),
     italicToggleBtn: document.getElementById("italicToggleBtn"),
+    letterSpacingInput: document.getElementById("letterSpacingInput"),
     sampleNameInput: document.getElementById("sampleNameInput"),
     preserveStyleCheck: document.getElementById("preserveStyleCheck"),
     autoFitCheck: document.getElementById("autoFitCheck"),
@@ -271,16 +272,18 @@
     el.resetSelectionBtn.classList.remove("hidden");
 
     // Style sample preview label inside the selection box
-    const sampleName = (el.sampleNameInput.value || "Priya Sharma").trim() || "Priya Sharma";
+    const sampleName = (el.sampleNameInput.value || "Akshath CH").trim() || "Akshath CH";
     el.selectionSampleLabel.textContent = sampleName;
     el.selectionSampleLabel.style.color = el.textColorInput.value || "#1A1A1A";
     el.selectionSampleLabel.style.textAlign = el.alignmentSelect.value || "center";
 
     const ptSize = parseFloat(el.fontSizeOverride.value) || Math.max(12, Math.min(48, (box.y1 - box.y0) * 0.62));
+    const lsVal = parseFloat(el.letterSpacingInput ? el.letterSpacingInput.value : "0") || 0;
     el.selectionSampleLabel.style.fontSize = `${Math.max(10, ptSize * scaleY * 0.85)}px`;
     el.selectionSampleLabel.style.fontFamily = state.selectedFontId ? `"certfont_${state.selectedFontId}", sans-serif` : "inherit";
     el.selectionSampleLabel.style.fontWeight = state.bold ? "700" : "400";
     el.selectionSampleLabel.style.fontStyle = state.italic ? "italic" : "normal";
+    el.selectionSampleLabel.style.letterSpacing = `${lsVal * scaleX}px`;
 
     el.selectionCoordsText.textContent =
       `Selected PDF Box: (${Math.round(box.x0)}, ${Math.round(box.y0)}) → (${Math.round(box.x1)}, ${Math.round(box.y1)}) pt`;
@@ -407,6 +410,7 @@
     if (state.selectedFontId) formData.append("font_id", state.selectedFontId);
     formData.append("bold", state.bold ? "true" : "false");
     formData.append("italic", state.italic ? "true" : "false");
+    formData.append("letter_spacing", el.letterSpacingInput ? (el.letterSpacingInput.value || "0") : "0");
     if (state.fontFile) formData.append("font", state.fontFile);
 
     try {
@@ -986,7 +990,8 @@
   }
 
   function renderFontGalleryCards() {
-    const sampleText = (el.gallerySampleInput.value || el.sampleNameInput.value || "Priya Sharma").trim() || "Priya Sharma";
+    const sampleText = (el.gallerySampleInput.value || el.sampleNameInput.value || "Akshath CH").trim() || "Akshath CH";
+    const lsVal = parseFloat(el.letterSpacingInput ? el.letterSpacingInput.value : "0") || 0;
     const filtered = state.activeFontCategory === "All"
       ? state.fonts
       : state.fonts.filter((f) => f.category === state.activeFontCategory);
@@ -1019,19 +1024,37 @@
         top.appendChild(chk);
       }
 
+      const fontFam = `"certfont_${font.id}", sans-serif`;
+      const weight = state.bold ? "700" : "400";
+      const fStyle = state.italic ? "italic" : "normal";
+
+      const heading = document.createElement("div");
+      heading.className = "font-card-heading";
+      heading.textContent = "CERTIFICATE OF ACHIEVEMENT";
+      heading.style.fontFamily = fontFam;
+
       const preview = document.createElement("div");
       preview.className = "font-card-preview";
       preview.textContent = sampleText;
-      preview.style.fontFamily = `"certfont_${font.id}", sans-serif`;
-      preview.style.fontWeight = state.bold ? "700" : "400";
-      preview.style.fontStyle = state.italic ? "italic" : "normal";
+      preview.style.fontFamily = fontFam;
+      preview.style.fontWeight = weight;
+      preview.style.fontStyle = fStyle;
+      preview.style.letterSpacing = `${lsVal}px`;
+
+      const sentence = document.createElement("div");
+      sentence.className = "font-card-sentence";
+      sentence.textContent = "Presented in recognition of excellence.";
+      sentence.style.fontFamily = fontFam;
+      sentence.style.fontStyle = fStyle;
 
       const nameDiv = document.createElement("div");
       nameDiv.className = "font-card-name";
       nameDiv.textContent = font.name;
 
       card.appendChild(top);
+      card.appendChild(heading);
       card.appendChild(preview);
+      card.appendChild(sentence);
       card.appendChild(nameDiv);
 
       card.addEventListener("click", () => {
@@ -1058,8 +1081,8 @@
 
   async function handleFontFile(file) {
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) {
-      showToast("Unsupported font format. Please upload a .ttf or .otf file.", "error");
+    if (![".ttf", ".otf", ".woff", ".woff2"].some((ext) => lower.endsWith(ext))) {
+      showToast("Unsupported font format. Please upload a .ttf, .otf, .woff, or .woff2 file.", "error");
       return;
     }
 
@@ -1155,6 +1178,7 @@
     formData.append("alignment", el.alignmentSelect.value || "center");
     formData.append("bold", state.bold ? "true" : "false");
     formData.append("italic", state.italic ? "true" : "false");
+    formData.append("letter_spacing", el.letterSpacingInput ? (el.letterSpacingInput.value || "0") : "0");
     if (state.selectedFontId) {
       formData.append("font_id", state.selectedFontId);
     }
@@ -1388,6 +1412,12 @@
   });
 
   el.fontSizeOverride.addEventListener("input", updateSelectionOverlayFromPdf);
+  if (el.letterSpacingInput) {
+    el.letterSpacingInput.addEventListener("input", () => {
+      renderFontGalleryCards();
+      updateSelectionOverlayFromPdf();
+    });
+  }
 
   // Page selector for multi-page templates
   el.templatePageSelect.addEventListener("change", () => {
