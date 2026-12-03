@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: certificate-personalizer
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    disk:
+      name: cert-storage
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: STORAGE_ROOT
+        value: /var/data/cert-storage
+      - key: RETENTION_SECONDS
+        value: "3600"
+      - key: DELETE_AFTER_DOWNLOAD
+        value: "false"
+      - key: WEB_CONCURRENCY
+        value: "2"
+      - key: GUNICORN_THREADS
+        value: "4"
+      - key: GUNICORN_TIMEOUT
+        value: "180"
+      - key: MAX_BATCH_SIZE
+        value: "500"
+      - key: MAX_CONTENT_LENGTH
+        value: "36700160"
