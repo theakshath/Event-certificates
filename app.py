@@ -568,6 +568,33 @@ def cleanup_stale_files() -> None:
             except OSError:
                 pass
 
+    # On Vercel (/tmp max 512 MB), evict oldest cached files if usage exceeds 180 MB
+    if IS_VERCEL and STORAGE_ROOT.exists():
+        max_tmp = min(MAX_STORAGE_BYTES, 180 * 1024 * 1024)
+        all_files = []
+        total_size = 0
+        for folder in (ZIPS_DIR, GENERATED_PDFS_DIR, RECIPIENTS_DIR, TEMPLATES_DIR, TMP_DIR):
+            if not folder.exists():
+                continue
+            for p in folder.rglob("*"):
+                if p.is_file():
+                    try:
+                        st = p.stat()
+                        all_files.append((st.st_mtime, st.st_size, p))
+                        total_size += st.st_size
+                    except OSError:
+                        pass
+        if total_size > max_tmp:
+            all_files.sort(key=lambda item: item[0])
+            for _, fsize, fpath in all_files:
+                if total_size <= max_tmp * 0.7:
+                    break
+                try:
+                    fpath.unlink()
+                    total_size -= fsize
+                except OSError:
+                    pass
+
 
 def format_bytes(num_bytes: int) -> str:
     """Format byte size into human-readable string."""
@@ -2323,16 +2350,19 @@ def index():
 @app.route("/health", methods=["GET"])
 def health_check():
     """Production health-check endpoint verifying storage and core dependencies."""
+    storage_error = None
     try:
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
         probe_file = TMP_DIR / f".health_{uuid.uuid4().hex[:8]}"
         probe_file.write_text("ok", encoding="utf-8")
         probe_file.unlink()
         storage_ok = True
-    except Exception:
+    except Exception as exc:
         storage_ok = False
+        storage_error = str(exc)
 
     status_code = 200 if storage_ok else 503
-    return jsonify({
+    payload = {
         "status": "healthy" if storage_ok else "unhealthy",
         "storage_writable": storage_ok,
         "blob_storage_enabled": STORAGE.use_blob,
@@ -2350,7 +2380,10 @@ def health_check():
             "max_storage_bytes": MAX_STORAGE_BYTES,
             "batch_chunk_size": BATCH_CHUNK_SIZE,
         },
-    }), status_code
+    }
+    if storage_error:
+        payload["storage_error"] = storage_error
+    return jsonify(payload), status_code
 
 
 @app.route("/limits", methods=["GET"])
@@ -3493,9 +3526,39 @@ def download_individual_pdf(job_id: str, filename: str):
     )
 
 
+@app.errorhandler(400)
+def handle_bad_request(err):
+    return jsonify({"error": getattr(err, "description", "Bad request.")}), 400
+
+
+@app.errorhandler(404)
+def handle_not_found(_err):
+    return jsonify({"error": "Requested endpoint or resource was not found."}), 404
+
+
+@app.errorhandler(405)
+def handle_method_not_allowed(_err):
+    return jsonify({"error": "HTTP method is not allowed for this endpoint."}), 405
+
+
 @app.errorhandler(413)
 def handle_file_too_large(_err):
     return jsonify({"error": "Uploaded file(s) exceed the maximum allowed request size."}), 413
+
+
+@app.errorhandler(500)
+def handle_internal_error(_err):
+    logger.exception("Unhandled 500 internal server error on %s", request.path)
+    return jsonify({"error": "Internal server error while processing your request. Please try again."}), 500
+
+
+@app.errorhandler(Exception)
+def handle_unhandled_exception(err):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(err, HTTPException):
+        return jsonify({"error": err.description or err.name}), err.code or 500
+    logger.exception("Unhandled exception on %s", request.path)
+    return jsonify({"error": "An unexpected server error occurred. Please try again."}), 500
 
 
 if __name__ == "__main__":

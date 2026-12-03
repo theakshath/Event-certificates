@@ -213,6 +213,30 @@
     }, 4500);
   }
 
+  async function safeFetchJson(url, options = {}) {
+    const res = await fetch(url, options);
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    const isJson = ct.includes("application/json") || ct.includes("+json");
+    if (!isJson) {
+      const rawText = await res.text().catch(() => "");
+      const looksHtml = /^\s*</.test(rawText) || ct.includes("text/html");
+      const msg = looksHtml
+        ? `Server returned an unexpected HTML error page (HTTP ${res.status}) for ${url}. Please try again.`
+        : `Server returned non-JSON response (HTTP ${res.status}) for ${url}.`;
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (HTTP ${res.status}).`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
   function formatBytes(bytes) {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -523,14 +547,7 @@
     }
 
     try {
-      const res = await fetch("/upload", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.diagnostics) {
-          renderPdfDiagnostics(data.diagnostics, true);
-        }
-        throw new Error(data.error || "Failed to upload template.");
-      }
+      const data = await safeFetchJson("/upload", { method: "POST", body: formData });
 
       state.templateId = data.template_id;
       state.templateFilename = data.filename;
@@ -741,11 +758,7 @@
     formData.append("names_text", combinedText);
 
     try {
-      const res = await fetch("/preview", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Recipient validation failed.");
-      }
+      const data = await safeFetchJson("/preview", { method: "POST", body: formData });
 
       state.validatedNames = data.names || local.unique;
       state.duplicatesRemoved = data.duplicates_removed ?? local.duplicatesRemoved;
@@ -987,9 +1000,7 @@
     }
 
     try {
-      const res = await fetch("/extract-recipients", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Extraction failed.");
+      const data = await safeFetchJson("/extract-recipients", { method: "POST", body: formData });
       openReviewPanel(data);
     } catch (err) {
       showToast(err.message, "error");
@@ -1174,9 +1185,7 @@
 
   async function fetchFontCatalog() {
     try {
-      const res = await fetch("/api/fonts");
-      const data = await res.json();
-      if (!res.ok) return;
+      const data = await safeFetchJson("/api/fonts");
       state.fonts = data.fonts || [];
       state.fontCategories = data.categories || [];
       renderCategoryPills();
@@ -1197,11 +1206,7 @@
     formData.append("font", file);
 
     try {
-      const res = await fetch("/upload-font", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to upload custom font.");
-      }
+      const data = await safeFetchJson("/upload-font", { method: "POST", body: formData });
 
       state.fontFile = file;
       el.fontFilename.textContent = data.filename || file.name;
@@ -1408,11 +1413,7 @@
     }
 
     try {
-      const res = await fetch("/generate", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to start certificate generation.");
-      }
+      const data = await safeFetchJson("/generate", { method: "POST", body: formData });
 
       state.activeJobId = data.job_id;
       applyProgressSnapshot(data);
@@ -1435,11 +1436,7 @@
   async function runChunkedBatches(jobId) {
     try {
       while (!state.cancelRequested) {
-        const res = await fetch(`/generate-batch/${jobId}`, { method: "POST" });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Batch generation step failed.");
-        }
+        const data = await safeFetchJson(`/generate-batch/${jobId}`, { method: "POST" });
         applyProgressSnapshot(data);
         if (data.status === "completed" || data.status === "cancelled" || data.status === "failed") {
           endGenerationControls();
@@ -1466,11 +1463,7 @@
 
     const check = async () => {
       try {
-        const res = await fetch(`/progress/${jobId}`);
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Error checking generation progress.");
-        }
+        const data = await safeFetchJson(`/progress/${jobId}`);
 
         applyProgressSnapshot(data);
 
@@ -1711,9 +1704,7 @@
   async function loadIndividualPdfPage(page) {
     if (!state.indivJobId) return;
     try {
-      const res = await fetch(`/job/${state.indivJobId}/files?page=${page}&per_page=50`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to load PDF page.");
+      const data = await safeFetchJson(`/job/${state.indivJobId}/files?page=${page}&per_page=50`);
       state.indivPage = data.page;
       state.indivTotal = data.total;
       renderIndividualPdfRows(data.items || [], data.page, data.total_pages, data.total);
