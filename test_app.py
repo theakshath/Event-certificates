@@ -910,9 +910,9 @@ class CertificatePersonalizerTests(unittest.TestCase):
 
     def test_15_chunked_batch_and_cancel(self):
         tid = self._upload_valid_template()
-        names = [f"Recipient {i:03d}" for i in range(1, 31)]
+        names = [f"Recipient {i:03d}" for i in range(1, 121)]
 
-        # 1. Start chunked generation -> processes first 25
+        # 1. Start chunked generation -> processes first 100 (BATCH_CHUNK_SIZE)
         res = self.client.post(
             "/generate",
             data={
@@ -926,26 +926,34 @@ class CertificatePersonalizerTests(unittest.TestCase):
         p1 = res.get_json()
         self.assertTrue(p1["chunked"])
         self.assertEqual(p1["status"], "processing")
-        self.assertEqual(p1["processed"], 25)
-        self.assertEqual(p1["remaining"], 5)
+        self.assertEqual(p1["processed"], 100)
+        self.assertEqual(p1["remaining"], 20)
         job_id = p1["job_id"]
 
-        # 2. Process remaining 5 via /generate-batch/<job_id>
+        # 2. Process remaining 20 via /generate-batch/<job_id>
         res2 = self.client.post(f"/generate-batch/{job_id}")
         self.assertEqual(res2.status_code, 200, res2.get_json())
         p2 = res2.get_json()
         self.assertEqual(p2["status"], "completed")
-        self.assertEqual(p2["processed"], 30)
+        self.assertEqual(p2["processed"], 120)
         self.assertEqual(p2["remaining"], 0)
-        self.assertEqual(p2["generated_count"], 30)
+        self.assertEqual(p2["generated_count"], 120)
         self.assertIsNotNone(p2["download_url"])
 
-        # Verify ZIP contains all 30 readable PDFs
+        # Verify paginated /job/<job_id>/files endpoint
+        page1 = self.client.get(f"/job/{job_id}/files?page=1&per_page=50").get_json()
+        self.assertEqual(page1["total"], 120)
+        self.assertEqual(page1["total_pages"], 3)
+        self.assertEqual(len(page1["items"]), 50)
+        page3 = self.client.get(f"/job/{job_id}/files?page=3&per_page=50").get_json()
+        self.assertEqual(len(page3["items"]), 20)
+
+        # Verify ZIP contains all 120 readable PDFs
         dl = self.client.get(p2["download_url"])
         self.assertEqual(dl.status_code, 200)
         with zipfile.ZipFile(io.BytesIO(dl.data), "r") as zf:
             entries = zf.namelist()
-            self.assertEqual(len(entries), 30)
+            self.assertEqual(len(entries), 120)
             sample_pdf = fitz.open(stream=zf.read(entries[0]), filetype="pdf")
             self.assertIn("Recipient 001", sample_pdf[0].get_text())
             sample_pdf.close()
@@ -973,6 +981,33 @@ class CertificatePersonalizerTests(unittest.TestCase):
         self.assertEqual(after_cancel.get_json()["status"], "cancelled")
 
         self.client.post("/remove-template", json={"template_id": tid})
+
+    def test_16_large_scale_limits_and_streaming_import(self):
+        # 1. Verify /limits endpoint exposes configurable limits
+        lim_res = self.client.get("/limits")
+        self.assertEqual(lim_res.status_code, 200)
+        lim = lim_res.get_json()
+        self.assertGreaterEqual(lim["max_recipients_per_job"], 10000)
+        self.assertGreater(lim["max_list_bytes"], 0)
+        self.assertGreater(lim["max_batch_duration_sec"], 0)
+        self.assertGreater(lim["max_storage_bytes"], 0)
+
+        # 2. Stream-import 1,200 recipients from TXT with blank rows & duplicates; verify order preserved
+        lines = ["", "Alice 001", "Bob 002", "Alice 001"] + [f"User {i:04d}" for i in range(3, 1201)] + [""]
+        txt_bytes = "\n".join(lines).encode("utf-8")
+        ext_res = self.client.post(
+            "/extract-recipients",
+            data={"names_file": (io.BytesIO(txt_bytes), "large_list.txt")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(ext_res.status_code, 200, ext_res.get_json())
+        ext_data = ext_res.get_json()
+        self.assertEqual(ext_data["count"], 1201)  # raw non-empty lines
+        self.assertEqual(ext_data["unique_count"], 1200)
+        self.assertEqual(ext_data["duplicate_count"], 1)
+        self.assertEqual(ext_data["empty_rows"], 1)
+        self.assertEqual(ext_data["names"][0], "Alice 001")
+        self.assertEqual(ext_data["names"][-1], "User 1200")
 
 
 if __name__ == "__main__":

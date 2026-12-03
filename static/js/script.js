@@ -37,6 +37,13 @@
     genStartTime: 0,
     elapsedTimer: null,
     lastFailedNames: [],
+    reviewPage: 1,
+    reviewPerPage: 50,
+    reviewSearch: "",
+    reviewEmptyRows: 0,
+    indivPage: 1,
+    indivJobId: null,
+    indivTotal: 0,
     pollTimer: null,
     previewDebounce: null,
   };
@@ -107,8 +114,10 @@
     // Recipient Review Panel
     recipientReviewPanel: document.getElementById("recipientReviewPanel"),
     reviewSubtext: document.getElementById("reviewSubtext"),
+    reviewTotalBadge: document.getElementById("reviewTotalBadge"),
     reviewCountBadge: document.getElementById("reviewCountBadge"),
     reviewDupBadge: document.getElementById("reviewDupBadge"),
+    reviewEmptyBadge: document.getElementById("reviewEmptyBadge"),
     reviewSelectors: document.getElementById("reviewSelectors"),
     reviewSheetWrap: document.getElementById("reviewSheetWrap"),
     reviewSheetSelect: document.getElementById("reviewSheetSelect"),
@@ -120,9 +129,20 @@
     reviewFieldSelect: document.getElementById("reviewFieldSelect"),
     reviewAddInput: document.getElementById("reviewAddInput"),
     reviewAddBtn: document.getElementById("reviewAddBtn"),
+    reviewSearchInput: document.getElementById("reviewSearchInput"),
+    reviewDedupBtn: document.getElementById("reviewDedupBtn"),
+    reviewClearBtn: document.getElementById("reviewClearBtn"),
     reviewEditableList: document.getElementById("reviewEditableList"),
+    reviewPagination: document.getElementById("reviewPagination"),
+    reviewPrevPageBtn: document.getElementById("reviewPrevPageBtn"),
+    reviewNextPageBtn: document.getElementById("reviewNextPageBtn"),
+    reviewPageInfo: document.getElementById("reviewPageInfo"),
     reviewCancelBtn: document.getElementById("reviewCancelBtn"),
     reviewConfirmBtn: document.getElementById("reviewConfirmBtn"),
+    importUploadProgress: document.getElementById("importUploadProgress"),
+    importUploadText: document.getElementById("importUploadText"),
+    importUploadPercent: document.getElementById("importUploadPercent"),
+    importUploadBar: document.getElementById("importUploadBar"),
 
     // Font Gallery & Customization
     gallerySampleInput: document.getElementById("gallerySampleInput"),
@@ -177,6 +197,10 @@
     individualPdfsBox: document.getElementById("individualPdfsBox"),
     individualPdfsCount: document.getElementById("individualPdfsCount"),
     individualPdfsList: document.getElementById("individualPdfsList"),
+    individualPdfsPagination: document.getElementById("individualPdfsPagination"),
+    indivPrevPageBtn: document.getElementById("indivPrevPageBtn"),
+    indivNextPageBtn: document.getElementById("indivNextPageBtn"),
+    indivPageInfo: document.getElementById("indivPageInfo"),
   };
 
   function showToast(message, type = "success") {
@@ -772,13 +796,37 @@
       if (seen.has(n)) dupCount++;
       else seen.add(n);
     });
+    const invalidCount = Math.max(0, state.importedNames.length - cleaned.length) + (state.reviewEmptyRows || 0);
 
+    if (el.reviewTotalBadge) {
+      el.reviewTotalBadge.textContent = `${state.importedNames.length} imported`;
+    }
     el.reviewCountBadge.textContent = `${cleaned.length} valid`;
     el.reviewDupBadge.textContent = `${dupCount} duplicate(s)`;
     el.reviewDupBadge.classList.toggle("hidden", dupCount === 0);
+    if (el.reviewEmptyBadge) {
+      el.reviewEmptyBadge.textContent = `${invalidCount} empty`;
+      el.reviewEmptyBadge.classList.toggle("hidden", invalidCount === 0);
+    }
+
+    const q = (state.reviewSearch || "").trim().toLowerCase();
+    const filteredEntries = [];
+    state.importedNames.forEach((nameVal, idx) => {
+      if (!q || String(nameVal).toLowerCase().includes(q)) {
+        filteredEntries.push({ nameVal, idx });
+      }
+    });
+
+    const perPage = state.reviewPerPage || 50;
+    const totalPages = Math.max(1, Math.ceil(filteredEntries.length / perPage));
+    if (state.reviewPage > totalPages) state.reviewPage = totalPages;
+    if (state.reviewPage < 1) state.reviewPage = 1;
+    const startIdx = (state.reviewPage - 1) * perPage;
+    const pageSlice = filteredEntries.slice(startIdx, startIdx + perPage);
 
     el.reviewEditableList.innerHTML = "";
-    state.importedNames.forEach((nameVal, idx) => {
+    const frag = document.createDocumentFragment();
+    pageSlice.forEach(({ nameVal, idx }) => {
       const row = document.createElement("div");
       row.className = "review-row";
 
@@ -812,8 +860,19 @@
       row.appendChild(num);
       row.appendChild(input);
       row.appendChild(delBtn);
-      el.reviewEditableList.appendChild(row);
+      frag.appendChild(row);
     });
+    el.reviewEditableList.appendChild(frag);
+
+    if (el.reviewPagination) {
+      const showPag = filteredEntries.length > perPage;
+      el.reviewPagination.classList.toggle("hidden", !showPag);
+      if (showPag) {
+        el.reviewPageInfo.textContent = `Page ${state.reviewPage} of ${totalPages} (${filteredEntries.length} shown)`;
+        el.reviewPrevPageBtn.disabled = state.reviewPage <= 1;
+        el.reviewNextPageBtn.disabled = state.reviewPage >= totalPages;
+      }
+    }
   }
 
   function populateReviewSelectors(data) {
@@ -893,6 +952,10 @@
     state.reviewMeta = data;
     state.importedNames = [...extracted];
     state.importedFilename = data.filename;
+    state.reviewPage = 1;
+    state.reviewSearch = "";
+    state.reviewEmptyRows = data.empty_rows || 0;
+    if (el.reviewSearchInput) el.reviewSearchInput.value = "";
 
     let note = `Extracted ${extracted.length} name(s) from ${data.filename} (${(data.format || "").toUpperCase()})`;
     if (data.extraction_method === "ocr") {
@@ -945,16 +1008,51 @@
     const formData = new FormData();
     formData.append("names_file", file);
 
+    if (el.importUploadProgress) {
+      el.importUploadProgress.classList.remove("hidden");
+      el.importUploadText.textContent = `Uploading "${file.name}"...`;
+      el.importUploadPercent.textContent = "0%";
+      el.importUploadBar.style.width = "0%";
+    }
+
     try {
-      const res = await fetch("/extract-recipients", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to extract names from file.");
-      }
+      const data = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/extract-recipients", true);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && el.importUploadProgress) {
+            const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+            el.importUploadPercent.textContent = `${pct}%`;
+            el.importUploadBar.style.width = `${pct}%`;
+            if (pct >= 100) {
+              el.importUploadText.textContent = `Parsing recipients from "${file.name}"...`;
+            }
+          }
+        };
+        xhr.onload = () => {
+          try {
+            const parsed = JSON.parse(xhr.responseText || "{}");
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve(parsed);
+            } else {
+              reject(new Error(parsed.error || "Failed to extract names from file."));
+            }
+          } catch (_) {
+            reject(new Error("Invalid server response while parsing recipient file."));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Network error while uploading recipient file."));
+        xhr.send(formData);
+      });
+
       openReviewPanel(data);
       showToast(`Extracted ${data.count} record(s) from "${data.filename}". Please review and confirm.`);
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      if (el.importUploadProgress) {
+        el.importUploadProgress.classList.add("hidden");
+      }
     }
   }
 
@@ -1425,24 +1523,14 @@
       el.downloadSection.classList.remove("hidden");
 
       const indiv = data.individual_pdfs || [];
-      if (indiv.length > 0) {
-        el.individualPdfsCount.textContent = String(indiv.length);
-        el.individualPdfsList.innerHTML = "";
-        indiv.forEach((item) => {
-          const row = document.createElement("div");
-          row.className = "indiv-pdf-row";
-          const nameSpan = document.createElement("span");
-          nameSpan.className = "indiv-pdf-name";
-          nameSpan.textContent = item.name;
-          const link = document.createElement("a");
-          link.href = item.url;
-          link.className = "btn btn-ghost btn-xs";
-          link.setAttribute("download", item.filename);
-          link.textContent = "PDF";
-          row.appendChild(nameSpan);
-          row.appendChild(link);
-          el.individualPdfsList.appendChild(row);
-        });
+      const indivTotal = data.individual_pdfs_total ?? indiv.length;
+      state.indivJobId = data.job_id || null;
+      state.indivPage = 1;
+      state.indivTotal = indivTotal;
+
+      if (indivTotal > 0) {
+        el.individualPdfsCount.textContent = String(indivTotal);
+        renderIndividualPdfRows(indiv, 1, Math.max(1, Math.ceil(indivTotal / 50)), indivTotal);
         el.individualPdfsBox.classList.remove("hidden");
       } else {
         el.individualPdfsBox.classList.add("hidden");
@@ -1590,9 +1678,113 @@
     syncPreview(true);
   });
 
+  function renderIndividualPdfRows(items, page, totalPages, total) {
+    el.individualPdfsList.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "indiv-pdf-row";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "indiv-pdf-name";
+      nameSpan.textContent = item.name;
+      const link = document.createElement("a");
+      link.href = item.url;
+      link.className = "btn btn-ghost btn-xs";
+      link.setAttribute("download", item.filename);
+      link.textContent = "PDF";
+      row.appendChild(nameSpan);
+      row.appendChild(link);
+      frag.appendChild(row);
+    });
+    el.individualPdfsList.appendChild(frag);
+    if (el.individualPdfsPagination) {
+      const showPag = total > 50;
+      el.individualPdfsPagination.classList.toggle("hidden", !showPag);
+      if (showPag) {
+        el.indivPageInfo.textContent = `Page ${page} of ${totalPages} (${total} files)`;
+        el.indivPrevPageBtn.disabled = page <= 1;
+        el.indivNextPageBtn.disabled = page >= totalPages;
+      }
+    }
+  }
+
+  async function loadIndividualPdfPage(page) {
+    if (!state.indivJobId) return;
+    try {
+      const res = await fetch(`/job/${state.indivJobId}/files?page=${page}&per_page=50`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load PDF page.");
+      state.indivPage = data.page;
+      state.indivTotal = data.total;
+      renderIndividualPdfRows(data.items || [], data.page, data.total_pages, data.total);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
   fetchFontCatalog();
   initInteractiveSelection();
   el.generateBtn.addEventListener("click", startGeneration);
+
+  if (el.reviewSearchInput) {
+    el.reviewSearchInput.addEventListener("input", () => {
+      state.reviewSearch = el.reviewSearchInput.value;
+      state.reviewPage = 1;
+      renderReviewEditableList();
+    });
+  }
+  if (el.reviewDedupBtn) {
+    el.reviewDedupBtn.addEventListener("click", () => {
+      const seen = new Set();
+      const deduped = [];
+      let removed = 0;
+      state.importedNames.forEach((raw) => {
+        const cleaned = String(raw).trim();
+        if (!cleaned) return;
+        const key = cleaned.toLowerCase();
+        if (seen.has(key)) {
+          removed++;
+        } else {
+          seen.add(key);
+          deduped.push(cleaned);
+        }
+      });
+      state.importedNames = deduped;
+      state.reviewPage = 1;
+      renderReviewEditableList();
+      syncPreview(false);
+      showToast(removed > 0 ? `Removed ${removed} duplicate(s).` : "No duplicates found.");
+    });
+  }
+  if (el.reviewClearBtn) {
+    el.reviewClearBtn.addEventListener("click", () => {
+      clearImportedFile(false);
+    });
+  }
+  if (el.reviewPrevPageBtn) {
+    el.reviewPrevPageBtn.addEventListener("click", () => {
+      if (state.reviewPage > 1) {
+        state.reviewPage -= 1;
+        renderReviewEditableList();
+      }
+    });
+  }
+  if (el.reviewNextPageBtn) {
+    el.reviewNextPageBtn.addEventListener("click", () => {
+      state.reviewPage += 1;
+      renderReviewEditableList();
+    });
+  }
+  if (el.indivPrevPageBtn) {
+    el.indivPrevPageBtn.addEventListener("click", () => {
+      if (state.indivPage > 1) loadIndividualPdfPage(state.indivPage - 1);
+    });
+  }
+  if (el.indivNextPageBtn) {
+    el.indivNextPageBtn.addEventListener("click", () => {
+      loadIndividualPdfPage(state.indivPage + 1);
+    });
+  }
   if (el.cancelGenBtn) {
     el.cancelGenBtn.addEventListener("click", async () => {
       if (!state.isGenerating) return;

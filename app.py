@@ -105,10 +105,15 @@ UPLOAD_DIR = TEMPLATES_DIR
 OUTPUT_DIR = ZIPS_DIR
 
 PLACEHOLDER_TEXT = "{{NAME}}"
-MAX_BATCH_SIZE = int(os.environ.get("MAX_BATCH_SIZE", "500"))
+MAX_RECIPIENTS_PER_JOB = int(
+    os.environ.get("MAX_RECIPIENTS_PER_JOB", os.environ.get("MAX_BATCH_SIZE", "25000"))
+)
+MAX_BATCH_SIZE = MAX_RECIPIENTS_PER_JOB  # Backward-compatible alias
 MAX_TEMPLATE_BYTES = int(os.environ.get("MAX_TEMPLATE_BYTES", str(20 * 1024 * 1024)))
 MAX_FONT_BYTES = int(os.environ.get("MAX_FONT_BYTES", str(15 * 1024 * 1024)))
-MAX_LIST_BYTES = int(os.environ.get("MAX_LIST_BYTES", str(5 * 1024 * 1024)))
+MAX_LIST_BYTES = int(os.environ.get("MAX_LIST_BYTES", str(25 * 1024 * 1024)))
+MAX_BATCH_DURATION_SEC = float(os.environ.get("MAX_BATCH_DURATION_SEC", "40"))
+MAX_STORAGE_BYTES = int(os.environ.get("MAX_STORAGE_BYTES", str(500 * 1024 * 1024)))
 RETENTION_SECONDS = int(os.environ.get("RETENTION_SECONDS", "3600"))  # 1 hour default
 TEMP_TTL_SECONDS = RETENTION_SECONDS
 DELETE_AFTER_DOWNLOAD = os.environ.get("DELETE_AFTER_DOWNLOAD", "false").lower() == "true"
@@ -1242,19 +1247,49 @@ def extract_recipients_from_file_bytes(
             f"Supported: {', '.join(sorted(ALLOWED_RECIPIENT_EXTENSIONS))}."
         )
 
-    # 1. TXT
+    # 1. TXT (streaming line reader to handle large files with low memory)
     if ext == ".txt":
-        content = decode_text_bytes(raw_bytes)
-        names = parse_names_from_text(content)
+        names: list[str] = []
+        empty_rows = 0
+        bio = io.BytesIO(raw_bytes)
+        try:
+            text_stream = io.TextIOWrapper(bio, encoding="utf-8-sig", errors="strict")
+            for raw_line in text_stream:
+                cleaned = raw_line.strip()
+                if cleaned:
+                    names.append(cleaned)
+                else:
+                    empty_rows += 1
+        except UnicodeDecodeError:
+            bio.seek(0)
+            names = []
+            empty_rows = 0
+            text_stream = io.TextIOWrapper(bio, encoding="latin-1")
+            for raw_line in text_stream:
+                cleaned = raw_line.strip()
+                if cleaned:
+                    names.append(cleaned)
+                else:
+                    empty_rows += 1
         if not names:
             raise ValueError(f"No valid recipient names found in '{safe_name}'.")
-        return {"format": "txt", "filename": safe_name, "names": names}
+        return {
+            "format": "txt",
+            "filename": safe_name,
+            "names": names,
+            "empty_rows": empty_rows,
+        }
 
-    # 2. CSV
+    # 2. CSV (streaming csv.reader to handle large files with low memory)
     if ext == ".csv":
-        content = decode_text_bytes(raw_bytes)
+        bio = io.BytesIO(raw_bytes)
         try:
-            rows = [r for r in csv.reader(io.StringIO(content)) if any(c.strip() for c in r)]
+            text_stream = io.TextIOWrapper(bio, encoding="utf-8-sig", errors="strict", newline="")
+            rows = [r for r in csv.reader(text_stream) if any(c.strip() for c in r)]
+        except UnicodeDecodeError:
+            bio.seek(0)
+            text_stream = io.TextIOWrapper(bio, encoding="latin-1", newline="")
+            rows = [r for r in csv.reader(text_stream) if any(c.strip() for c in r)]
         except csv.Error as exc:
             raise ValueError(f"Invalid CSV format in '{safe_name}': {exc}") from exc
         if not rows:
@@ -1771,8 +1806,8 @@ def get_fallback_unicode_font(text: str) -> fitz.Font:
     return fitz.Font("helv")
 
 
-BATCH_CHUNK_SIZE = int(os.environ.get("BATCH_CHUNK_SIZE", "25"))
-BATCH_META_FLUSH_EVERY = 10
+BATCH_CHUNK_SIZE = int(os.environ.get("BATCH_CHUNK_SIZE", "100"))
+BATCH_META_FLUSH_EVERY = 25
 
 
 class PreparedTemplateContext:
@@ -2106,6 +2141,7 @@ def _build_job_snapshot(job: dict) -> dict:
     status = job.get("status", "processing")
     token = job.get("download_token", "")
     job_id = job.get("job_id", "")
+    all_indiv = job.get("individual_pdfs", [])
     indiv_links = (
         [
             {
@@ -2113,7 +2149,7 @@ def _build_job_snapshot(job: dict) -> dict:
                 "filename": item["filename"],
                 "url": f"/download/{job_id}/file/{item['filename']}?token={token}",
             }
-            for item in job.get("individual_pdfs", [])
+            for item in all_indiv[:50]
         ]
         if status == "completed"
         else []
@@ -2138,6 +2174,7 @@ def _build_job_snapshot(job: dict) -> dict:
         "zip_size_formatted": format_bytes(job.get("zip_size_bytes", 0)),
         "download_url": f"/download/{job_id}?token={token}" if status == "completed" and job.get("generated_count", 0) > 0 else None,
         "individual_pdfs": indiv_links,
+        "individual_pdfs_total": len(all_indiv) if status == "completed" else 0,
         "error": job.get("error"),
     }
 
@@ -2192,7 +2229,7 @@ def run_generation_job(
             return
 
         _update_job_state(job_id, flush=True, stage="generating")
-        store_individual = not STORAGE.use_blob
+        store_individual = (not STORAGE.use_blob) and (len(names) <= 200)
 
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for idx, name in enumerate(names, start=1):
@@ -2304,7 +2341,32 @@ def health_check():
         "tesseract_available": bool(_configure_tesseract()),
         "libreoffice_available": bool(_find_libreoffice()),
         "retention_seconds": RETENTION_SECONDS,
+        "limits": {
+            "max_recipients_per_job": MAX_RECIPIENTS_PER_JOB,
+            "max_list_bytes": MAX_LIST_BYTES,
+            "max_template_bytes": MAX_TEMPLATE_BYTES,
+            "max_font_bytes": MAX_FONT_BYTES,
+            "max_batch_duration_sec": MAX_BATCH_DURATION_SEC,
+            "max_storage_bytes": MAX_STORAGE_BYTES,
+            "batch_chunk_size": BATCH_CHUNK_SIZE,
+        },
     }), status_code
+
+
+@app.route("/limits", methods=["GET"])
+def get_limits():
+    """Return configurable upload, batch, duration, and storage limits."""
+    return jsonify({
+        "max_recipients_per_job": MAX_RECIPIENTS_PER_JOB,
+        "max_list_bytes": MAX_LIST_BYTES,
+        "max_list_formatted": format_bytes(MAX_LIST_BYTES),
+        "max_template_bytes": MAX_TEMPLATE_BYTES,
+        "max_font_bytes": MAX_FONT_BYTES,
+        "max_batch_duration_sec": MAX_BATCH_DURATION_SEC,
+        "max_storage_bytes": MAX_STORAGE_BYTES,
+        "max_storage_formatted": format_bytes(MAX_STORAGE_BYTES),
+        "batch_chunk_size": BATCH_CHUNK_SIZE,
+    })
 
 
 @app.route("/api/system-status", methods=["GET"])
@@ -2543,7 +2605,12 @@ def extract_recipients_endpoint():
             json_field=json_field,
         )
         result["upload_id"] = upload_id
-        result["count"] = len(result["names"])
+        raw_names = result["names"]
+        _, dup_count = combine_and_deduplicate_names(raw_names, [])
+        result["count"] = len(raw_names)
+        result["unique_count"] = len(raw_names) - dup_count
+        result["duplicate_count"] = dup_count
+        result.setdefault("empty_rows", 0)
         return jsonify(result)
     except RuntimeError as exc:
         return jsonify({"error": str(exc), "missing_dependency": "tesseract"}), 422
@@ -2808,12 +2875,16 @@ def preview_recipients():
     if not combined_names:
         return jsonify({"error": "No valid recipient names found after parsing."}), 400
 
-    if len(combined_names) > MAX_BATCH_SIZE:
+    if len(combined_names) > MAX_RECIPIENTS_PER_JOB:
         return jsonify({
             "error": (
-                f"Batch limit exceeded: {len(combined_names)} unique recipients found, "
-                f"maximum allowed is {MAX_BATCH_SIZE} per batch."
-            )
+                f"Job limit exceeded: {len(combined_names)} unique recipients found, "
+                f"maximum allowed per job is {MAX_RECIPIENTS_PER_JOB}. "
+                "Please split into multiple batches so no records are lost."
+            ),
+            "code": "LIMIT_EXCEEDED",
+            "max_recipients": MAX_RECIPIENTS_PER_JOB,
+            "provided": len(combined_names),
         }), 400
 
     return jsonify({
@@ -2894,15 +2965,19 @@ def _process_job_chunk(job_id: str, chunk_size: int = BATCH_CHUNK_SIZE) -> dict:
     individual_pdfs = list(job.get("individual_pdfs", []))
     generated_count = int(job.get("generated_count", 0))
     processed_count = int(job.get("processed", 0))
-    store_individual = not STORAGE.use_blob
+    store_individual = (not STORAGE.use_blob) and (total <= 200)
 
     end_index = min(total, next_index + chunk_size)
     chunk_names = names[next_index:end_index]
     zip_mode = "a" if (next_index > 0 and zip_path.exists()) else "w"
+    chunk_start = time.monotonic()
+    actual_end_index = next_index
 
     job["stage"] = "generating"
     with zipfile.ZipFile(zip_path, zip_mode, compression=zipfile.ZIP_DEFLATED) as zf:
         for name in chunk_names:
+            if actual_end_index > next_index and (time.monotonic() - chunk_start) >= MAX_BATCH_DURATION_SEC:
+                break
             if _is_job_cancelled(job_id):
                 job["cancelled"] = True
                 job["status"] = "cancelled"
@@ -2930,12 +3005,13 @@ def _process_job_chunk(job_id: str, chunk_size: int = BATCH_CHUNK_SIZE) -> dict:
             except Exception as exc:
                 failures.append({"name": name, "error": str(exc)})
             processed_count += 1
+            actual_end_index += 1
             job["current_name"] = name
 
-    batch_cfg["next_index"] = end_index
+    batch_cfg["next_index"] = actual_end_index
     batch_cfg["used_filenames"] = list(used_filenames)
 
-    is_done = end_index >= total
+    is_done = actual_end_index >= total
     zip_locator = job.get("zip_locator")
     zip_size = zip_path.stat().st_size if zip_path.exists() else 0
 
@@ -3031,9 +3107,15 @@ def generate_certificates():
     if not names:
         return jsonify({"error": "Please enter or import at least one valid recipient name."}), 400
 
-    if len(names) > MAX_BATCH_SIZE:
+    if len(names) > MAX_RECIPIENTS_PER_JOB:
         return jsonify({
-            "error": f"Maximum batch limit is {MAX_BATCH_SIZE} recipients. You provided {len(names)}."
+            "error": (
+                f"Maximum recipients per job is {MAX_RECIPIENTS_PER_JOB}, but you provided {len(names)}. "
+                "Process the first batch and then run the remaining recipients in additional batches."
+            ),
+            "code": "LIMIT_EXCEEDED",
+            "max_recipients": MAX_RECIPIENTS_PER_JOB,
+            "provided": len(names),
         }), 400
 
     # Optional custom font validation (TTF, OTF, WOFF, WOFF2)
@@ -3255,6 +3337,48 @@ def generate_batch_step(job_id: str):
             error="An unexpected error occurred during batch generation.",
         )
         return jsonify({"error": "An unexpected error occurred during batch generation."}), 500
+
+
+@app.route("/job/<job_id>/files", methods=["GET"])
+def list_job_files(job_id: str):
+    """Return paginated individual PDF download links for large completed jobs."""
+    if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+        return jsonify({"error": "Invalid job ID."}), 400
+    with STATE_LOCK:
+        job = JOBS.get(job_id) or load_meta("jobs", job_id)
+    if not job:
+        return jsonify({"error": "Job not found or expired."}), 404
+
+    page = max(1, int(request.args.get("page", "1") or 1))
+    per_page = min(200, max(10, int(request.args.get("per_page", "50") or 50)))
+    q = (request.args.get("q", "") or "").strip().lower()
+    token = job.get("download_token", "")
+    all_indiv = job.get("individual_pdfs", [])
+    if q:
+        filtered = [item for item in all_indiv if q in item.get("name", "").lower() or q in item.get("filename", "").lower()]
+    else:
+        filtered = all_indiv
+
+    total = len(filtered)
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, total_pages)
+    start = (page - 1) * per_page
+    items = [
+        {
+            "name": item["name"],
+            "filename": item["filename"],
+            "url": f"/download/{job_id}/file/{item['filename']}?token={token}",
+        }
+        for item in filtered[start : start + per_page]
+    ]
+    return jsonify({
+        "job_id": job_id,
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "total_pages": total_pages,
+        "items": items,
+    })
 
 
 @app.route("/cancel/<job_id>", methods=["POST"])

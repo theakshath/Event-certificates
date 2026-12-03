@@ -216,6 +216,16 @@
               <p class="dropzone-hint">Supported: <strong>TXT, CSV, XLSX, XLS, DOCX, PDF, JSON, PNG, JPG, JPEG</strong></p>
             </div>
 
+            <div id="importUploadProgress" class="import-progress hidden">
+              <div class="import-progress-row">
+                <span id="importUploadText">Uploading recipient file...</span>
+                <span id="importUploadPercent">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="importUploadBar" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
             <div id="importedFileInfo" class="imported-box hidden">
               <div class="imported-header">
                 <span id="importedFilename" class="imported-filename">—</span>
@@ -234,8 +244,10 @@
               <p class="field-hint" id="reviewSubtext">Verify, edit, add, or remove names before confirming.</p>
             </div>
             <div class="review-badges">
-              <span class="badge-mini" id="reviewCountBadge">0 extracted</span>
+              <span class="badge-mini" id="reviewTotalBadge">0 imported</span>
+              <span class="badge-mini" id="reviewCountBadge">0 valid</span>
               <span class="badge-mini badge-warn hidden" id="reviewDupBadge">0 duplicates</span>
+              <span class="badge-mini badge-warn hidden" id="reviewEmptyBadge">0 empty</span>
             </div>
           </div>
 
@@ -264,7 +276,21 @@
             <button type="button" class="btn btn-secondary btn-sm" id="reviewAddBtn">+ Add</button>
           </div>
 
+          <div class="review-toolbar">
+            <input type="search" id="reviewSearchInput" class="text-input review-search" placeholder="Search recipients..." />
+            <div class="review-toolbar-actions">
+              <button type="button" class="btn btn-ghost btn-xs" id="reviewDedupBtn">Remove Duplicates</button>
+              <button type="button" class="btn btn-ghost btn-xs btn-danger-outline" id="reviewClearBtn">Clear All</button>
+            </div>
+          </div>
+
           <div id="reviewEditableList" class="review-list"></div>
+
+          <div id="reviewPagination" class="pagination-bar hidden">
+            <button type="button" class="btn btn-ghost btn-xs" id="reviewPrevPageBtn">Prev</button>
+            <span class="pagination-info" id="reviewPageInfo">Page 1 of 1</span>
+            <button type="button" class="btn btn-ghost btn-xs" id="reviewNextPageBtn">Next</button>
+          </div>
 
           <div class="review-footer">
             <button type="button" class="btn btn-ghost btn-sm" id="reviewCancelBtn">Cancel Import</button>
@@ -504,6 +530,11 @@
           <details id="individualPdfsBox" class="individual-pdfs-box hidden">
             <summary>Download Individual PDFs (<span id="individualPdfsCount">0</span>)</summary>
             <div id="individualPdfsList" class="individual-pdfs-list"></div>
+            <div id="individualPdfsPagination" class="pagination-bar hidden">
+              <button type="button" class="btn btn-ghost btn-xs" id="indivPrevPageBtn">Prev</button>
+              <span class="pagination-info" id="indivPageInfo">Page 1 of 1</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="indivNextPageBtn">Next</button>
+            </div>
           </details>
         </div>
       </section>
