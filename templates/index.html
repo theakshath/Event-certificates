@@ -451,13 +451,26 @@
         <!-- 7. Processing Progress Section -->
         <div id="progressSection" class="progress-section hidden">
           <div class="progress-header">
-            <span id="progressStatusText">Generating certificates...</span>
+            <span id="progressStatusText">Preparing template...</span>
             <span id="progressPercent">0%</span>
           </div>
           <div class="progress-track">
             <div id="progressBar" class="progress-fill" style="width: 0%"></div>
           </div>
-          <p class="progress-detail" id="progressDetail">Preparing batch...</p>
+          <div class="progress-meta-row">
+            <span class="progress-detail" id="progressDetail">Preparing batch...</span>
+            <span class="progress-elapsed" id="progressElapsed">0.0s</span>
+          </div>
+          <div class="progress-stages" id="progressStages">
+            <span class="stage-pill" data-stage="preparing_template">1. Preparing template</span>
+            <span class="stage-pill" data-stage="loading_fonts">2. Loading fonts</span>
+            <span class="stage-pill" data-stage="generating">3. Generating certificates</span>
+            <span class="stage-pill" data-stage="creating_zip">4. Creating ZIP archive</span>
+            <span class="stage-pill" data-stage="preparing_download">5. Preparing download</span>
+          </div>
+          <div class="progress-actions">
+            <button type="button" class="btn btn-ghost btn-xs btn-danger-outline" id="cancelGenBtn">Cancel Generation</button>
+          </div>
         </div>
 
         <!-- 8. Generation Results Section -->
@@ -466,7 +479,10 @@
             <div id="resultSummaryText">Generation complete.</div>
           </div>
           <div id="failuresBox" class="failures-box hidden">
-            <strong>Failed Recipients:</strong>
+            <div class="failures-header">
+              <strong>Failed Recipients:</strong>
+              <button type="button" class="btn btn-ghost btn-xs" id="retryFailedBtn">Retry Failed Certificates</button>
+            </div>
             <ul id="failuresList"></ul>
           </div>
         </div>

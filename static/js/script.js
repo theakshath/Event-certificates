@@ -32,6 +32,11 @@
     validatedNames: [],
     duplicatesRemoved: 0,
     isGenerating: false,
+    activeJobId: null,
+    cancelRequested: false,
+    genStartTime: 0,
+    elapsedTimer: null,
+    lastFailedNames: [],
     pollTimer: null,
     previewDebounce: null,
   };
@@ -157,11 +162,15 @@
     progressPercent: document.getElementById("progressPercent"),
     progressBar: document.getElementById("progressBar"),
     progressDetail: document.getElementById("progressDetail"),
+    progressElapsed: document.getElementById("progressElapsed"),
+    progressStages: document.getElementById("progressStages"),
+    cancelGenBtn: document.getElementById("cancelGenBtn"),
     resultsSection: document.getElementById("resultsSection"),
     resultBanner: document.getElementById("resultBanner"),
     resultSummaryText: document.getElementById("resultSummaryText"),
     failuresBox: document.getElementById("failuresBox"),
     failuresList: document.getElementById("failuresList"),
+    retryFailedBtn: document.getElementById("retryFailedBtn"),
     downloadSection: document.getElementById("downloadSection"),
     downloadZipBtn: document.getElementById("downloadZipBtn"),
     downloadMetaNote: document.getElementById("downloadMetaNote"),
@@ -1157,7 +1166,104 @@
       return;
     }
 
+    await runGenerationWithNames(state.validatedNames);
+  }
+
+  const STAGE_ORDER = [
+    "preparing_template",
+    "loading_fonts",
+    "generating",
+    "creating_zip",
+    "preparing_download",
+  ];
+
+  const STAGE_LABELS = {
+    preparing_template: "Preparing template...",
+    loading_fonts: "Loading fonts...",
+    generating: "Generating certificates...",
+    creating_zip: "Creating ZIP archive...",
+    preparing_download: "Preparing download...",
+    completed: "Generation Complete",
+    cancelled: "Generation Cancelled",
+    failed: "Generation Failed",
+  };
+
+  function updateProgressStages(currentStage) {
+    if (!el.progressStages) return;
+    const pills = el.progressStages.querySelectorAll(".stage-pill");
+    const activeIdx = STAGE_ORDER.indexOf(currentStage);
+    const allDone = currentStage === "completed";
+    pills.forEach((pill) => {
+      const st = pill.getAttribute("data-stage");
+      const idx = STAGE_ORDER.indexOf(st);
+      pill.classList.remove("is-active", "is-done");
+      if (allDone || (activeIdx >= 0 && idx < activeIdx)) {
+        pill.classList.add("is-done");
+      } else if (idx === activeIdx) {
+        pill.classList.add("is-active");
+      }
+    });
+  }
+
+  function startElapsedTimer() {
+    stopElapsedTimer();
+    state.genStartTime = performance.now();
+    if (el.progressElapsed) el.progressElapsed.textContent = "0.0s";
+    state.elapsedTimer = setInterval(() => {
+      if (el.progressElapsed) {
+        const secs = (performance.now() - state.genStartTime) / 1000;
+        el.progressElapsed.textContent = `${secs.toFixed(1)}s`;
+      }
+    }, 200);
+  }
+
+  function stopElapsedTimer() {
+    if (state.elapsedTimer) {
+      clearInterval(state.elapsedTimer);
+      state.elapsedTimer = null;
+    }
+  }
+
+  function applyProgressSnapshot(data) {
+    const total = Math.max(1, data.total || 1);
+    const processed = Math.min(total, data.processed || 0);
+    const remaining = Math.max(0, total - processed);
+    const pct = data.status === "completed" ? 100 : Math.min(100, Math.round((processed / total) * 100));
+
+    el.progressBar.style.width = `${pct}%`;
+    el.progressPercent.textContent = `${pct}%`;
+    const stageKey = data.status === "completed" ? "completed" : (data.stage || "generating");
+    el.progressStatusText.textContent = STAGE_LABELS[stageKey] || "Generating certificates...";
+    updateProgressStages(stageKey);
+
+    const namePart = data.current_name ? ` · ${data.current_name}` : "";
+    el.progressDetail.textContent = `${processed} / ${data.total} completed · ${remaining} remaining${namePart}`;
+    el.sumGenerated.textContent = String(data.generated_count || 0);
+    el.sumFailed.textContent = String(data.failed_count || 0);
+  }
+
+  function endGenerationControls() {
+    stopElapsedTimer();
+    state.isGenerating = false;
+    state.activeJobId = null;
+    el.generateBtn.disabled = false;
+    el.generateBtn.querySelector(".btn-label").textContent = "Generate Certificates";
+    if (el.cancelGenBtn) {
+      el.cancelGenBtn.disabled = false;
+      el.cancelGenBtn.classList.add("hidden");
+    }
+  }
+
+  async function runGenerationWithNames(namesToGenerate) {
+    if (state.isGenerating) return;
+    if (!namesToGenerate || namesToGenerate.length === 0) {
+      showToast("No recipient names to generate.", "error");
+      return;
+    }
+
     state.isGenerating = true;
+    state.cancelRequested = false;
+    state.activeJobId = null;
     el.generateBtn.disabled = true;
     el.generateBtn.querySelector(".btn-label").textContent = "Generating...";
     resetResultUI();
@@ -1165,12 +1271,18 @@
     el.progressSection.classList.remove("hidden");
     el.progressBar.style.width = "0%";
     el.progressPercent.textContent = "0%";
-    el.progressStatusText.textContent = "Starting batch...";
-    el.progressDetail.textContent = `Preparing ${state.validatedNames.length} certificate(s)...`;
+    el.progressStatusText.textContent = "Preparing template...";
+    el.progressDetail.textContent = `0 / ${namesToGenerate.length} completed · ${namesToGenerate.length} remaining`;
+    updateProgressStages("preparing_template");
+    if (el.cancelGenBtn) {
+      el.cancelGenBtn.disabled = false;
+      el.cancelGenBtn.classList.remove("hidden");
+    }
+    startElapsedTimer();
 
     const formData = new FormData();
     formData.append("template_id", state.templateId);
-    formData.append("names_json", JSON.stringify(state.validatedNames));
+    formData.append("names_json", JSON.stringify(namesToGenerate));
     formData.append("filename_prefix", el.filenamePrefix.value.trim() || "certificate");
     formData.append("preserve_style", el.preserveStyleCheck.checked ? "true" : "false");
     formData.append("auto_fit", el.autoFitCheck.checked ? "true" : "false");
@@ -1182,7 +1294,9 @@
     if (state.selectedFontId) {
       formData.append("font_id", state.selectedFontId);
     }
-    formData.append("async", "true");
+    const useChunked = namesToGenerate.length > 25;
+    formData.append("chunked", useChunked ? "true" : "false");
+    formData.append("async", useChunked ? "false" : "true");
 
     if (state.selectionBoxPdf) {
       formData.append("selection_box", JSON.stringify(state.selectionBoxPdf));
@@ -1202,25 +1316,47 @@
         throw new Error(data.error || "Failed to start certificate generation.");
       }
 
-      if (res.status === 200 || data.status === "completed") {
-        state.isGenerating = false;
-        el.generateBtn.disabled = false;
-        el.generateBtn.querySelector(".btn-label").textContent = "Generate Certificates";
-        el.progressBar.style.width = "100%";
-        el.progressPercent.textContent = "100%";
-        el.progressStatusText.textContent = "Generation Complete";
-        el.progressDetail.textContent = `Processed ${data.total} of ${data.total}`;
-        el.sumGenerated.textContent = String(data.generated_count || 0);
-        el.sumFailed.textContent = String(data.failed_count || 0);
+      state.activeJobId = data.job_id;
+      applyProgressSnapshot(data);
+
+      if (data.status === "completed" || data.status === "cancelled" || data.status === "failed") {
+        endGenerationControls();
         finishGenerationUI(data);
+      } else if (data.chunked) {
+        await runChunkedBatches(data.job_id);
       } else {
         pollJobProgress(data.job_id);
       }
     } catch (err) {
-      state.isGenerating = false;
-      el.generateBtn.disabled = false;
-      el.generateBtn.querySelector(".btn-label").textContent = "Generate Certificates";
+      endGenerationControls();
       el.progressSection.classList.add("hidden");
+      showToast(err.message, "error");
+    }
+  }
+
+  async function runChunkedBatches(jobId) {
+    try {
+      while (!state.cancelRequested) {
+        const res = await fetch(`/generate-batch/${jobId}`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Batch generation step failed.");
+        }
+        applyProgressSnapshot(data);
+        if (data.status === "completed" || data.status === "cancelled" || data.status === "failed") {
+          endGenerationControls();
+          finishGenerationUI(data);
+          return;
+        }
+      }
+      // Cancelled locally while loop was running
+      const cancelRes = await fetch(`/cancel/${jobId}`, { method: "POST" });
+      const cancelData = await cancelRes.json().catch(() => ({ status: "cancelled", generated_count: 0 }));
+      applyProgressSnapshot(cancelData);
+      endGenerationControls();
+      finishGenerationUI(cancelData);
+    } catch (err) {
+      endGenerationControls();
       showToast(err.message, "error");
     }
   }
@@ -1238,36 +1374,18 @@
           throw new Error(data.error || "Error checking generation progress.");
         }
 
-        const total = Math.max(1, data.total || 1);
-        const pct = Math.min(100, Math.round(((data.processed || 0) / total) * 100));
+        applyProgressSnapshot(data);
 
-        el.progressBar.style.width = `${pct}%`;
-        el.progressPercent.textContent = `${pct}%`;
-        el.progressDetail.textContent = data.current_name
-          ? `Processed ${data.processed} of ${data.total} · ${data.current_name}`
-          : `Processed ${data.processed} of ${data.total}`;
-
-        el.sumGenerated.textContent = String(data.generated_count || 0);
-        el.sumFailed.textContent = String(data.failed_count || 0);
-
-        if (data.status === "completed" || data.status === "failed") {
+        if (data.status === "completed" || data.status === "failed" || data.status === "cancelled") {
           clearInterval(state.pollTimer);
           state.pollTimer = null;
-          state.isGenerating = false;
-          el.generateBtn.disabled = false;
-          el.generateBtn.querySelector(".btn-label").textContent = "Generate Certificates";
-
-          el.progressStatusText.textContent =
-            data.status === "completed" ? "Generation Complete" : "Generation Failed";
-
+          endGenerationControls();
           finishGenerationUI(data);
         }
       } catch (err) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
-        state.isGenerating = false;
-        el.generateBtn.disabled = false;
-        el.generateBtn.querySelector(".btn-label").textContent = "Generate Certificates";
+        endGenerationControls();
         showToast(err.message, "error");
       }
     };
@@ -1278,6 +1396,14 @@
 
   function finishGenerationUI(data) {
     el.resultsSection.classList.remove("hidden");
+    state.lastFailedNames = (data.failures || []).map((f) => f.name).filter(Boolean);
+
+    if (data.status === "cancelled") {
+      el.resultBanner.classList.add("has-errors");
+      el.resultSummaryText.textContent = `Generation cancelled (${data.generated_count || 0} processed before cancellation).`;
+      showToast("Certificate generation cancelled.", "error");
+      return;
+    }
 
     if (data.status === "completed" && data.generated_count > 0) {
       el.resultBanner.classList.toggle("has-errors", data.failed_count > 0);
@@ -1467,4 +1593,26 @@
   fetchFontCatalog();
   initInteractiveSelection();
   el.generateBtn.addEventListener("click", startGeneration);
+  if (el.cancelGenBtn) {
+    el.cancelGenBtn.addEventListener("click", async () => {
+      if (!state.isGenerating) return;
+      state.cancelRequested = true;
+      el.cancelGenBtn.disabled = true;
+      el.progressStatusText.textContent = "Cancelling generation...";
+      if (state.activeJobId) {
+        try {
+          await fetch(`/cancel/${state.activeJobId}`, { method: "POST" });
+        } catch (_) {
+          // Loop or poller will pick up cancellation
+        }
+      }
+    });
+  }
+  if (el.retryFailedBtn) {
+    el.retryFailedBtn.addEventListener("click", () => {
+      if (!state.isGenerating && state.lastFailedNames.length > 0) {
+        runGenerationWithNames(state.lastFailedNames);
+      }
+    });
+  }
 })();

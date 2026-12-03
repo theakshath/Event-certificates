@@ -1771,6 +1771,276 @@ def get_fallback_unicode_font(text: str) -> fitz.Font:
     return fitz.Font("helv")
 
 
+BATCH_CHUNK_SIZE = int(os.environ.get("BATCH_CHUNK_SIZE", "25"))
+BATCH_META_FLUSH_EVERY = 10
+
+
+class PreparedTemplateContext:
+    """
+    Pre-loaded template, font, and pre-rendered background / pre-redacted PDF
+    shared across all recipients in a single generation job so expensive setup
+    runs ONCE instead of N times.
+    """
+
+    def __init__(
+        self,
+        template_bytes: bytes,
+        custom_font_bytes: bytes | None = None,
+        auto_fit: bool = True,
+        preserve_style: bool = True,
+        font_size_override: float | None = None,
+        selection_box: dict | None = None,
+        text_color_hex: str | None = None,
+        alignment: str = "center",
+        font_id: str | None = None,
+        bold: bool = False,
+        italic: bool = False,
+        letter_spacing: float = 0.0,
+    ):
+        self.template_bytes = template_bytes
+        self.auto_fit = auto_fit
+        self.preserve_style = preserve_style
+        self.font_size_override = font_size_override
+        self.selection_box = selection_box
+        self.text_color_hex = text_color_hex
+        self.alignment = (alignment or "center").lower()
+        self.letter_spacing = float(letter_spacing or 0.0)
+
+        self.resolved_font_bytes, self.needs_faux_bold, _ = resolve_font_bytes(
+            font_id=font_id,
+            bold=bold,
+            italic=italic,
+            custom_font_bytes=custom_font_bytes,
+        )
+        self.custom_fitz_font = fitz.Font(fontbuffer=self.resolved_font_bytes) if self.resolved_font_bytes else None
+        self.helv_font = fitz.Font("helv")
+        self.pil_font_cache: dict[tuple[int, str], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+
+        doc = fitz.open(stream=template_bytes, filetype="pdf")
+        try:
+            self.page_count = len(doc)
+            locations = extract_placeholder_locations(doc)
+            self.is_placeholder_mode = bool(locations)
+
+            if self.is_placeholder_mode:
+                self.by_page: dict[int, list[dict]] = {}
+                for loc in locations:
+                    self.by_page.setdefault(loc["page_index"], []).append(loc)
+
+                # Pre-redact {{NAME}} placeholders ONCE for the whole batch
+                for p_idx, page_locs in self.by_page.items():
+                    page = doc[p_idx]
+                    for loc in page_locs:
+                        r = loc["rect"]
+                        redact_rect = fitz.Rect(r.x0 - 1.0, r.y0 - 1.0, r.x1 + 1.0, r.y1 + 1.0)
+                        page.add_redact_annot(redact_rect, fill=False)
+                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+
+                self.redacted_template_bytes = doc.tobytes(deflate=True)
+            else:
+                if not selection_box:
+                    raise ValueError(
+                        f"Placeholder {PLACEHOLDER_TEXT} not found and no manual recipient-name area was selected."
+                    )
+                p_idx = int(selection_box.get("page_index", 0))
+                if p_idx < 0 or p_idx >= len(doc):
+                    p_idx = 0
+                self.target_page_index = p_idx
+                page = doc[p_idx]
+                self.page_width = float(page.rect.width)
+                self.page_height = float(page.rect.height)
+
+                x0 = float(selection_box["x0"])
+                y0 = float(selection_box["y0"])
+                x1 = float(selection_box["x1"])
+                y1 = float(selection_box["y1"])
+                self.box = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                if self.box.width < 10 or self.box.height < 8:
+                    raise ValueError("Selected recipient-name area is too small.")
+
+                # Render blank page ONCE at high resolution (200 DPI, capped at 2600px max side)
+                max_dim_pt = max(self.page_width, self.page_height, 1.0)
+                render_dpi = min(200, max(130, int(2600 * 72.0 / max_dim_pt)))
+                pix = page.get_pixmap(dpi=render_dpi, alpha=False)
+                self.base_bg_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                self.scale_x = self.base_bg_img.width / self.page_width
+                self.scale_y = self.base_bg_img.height / self.page_height
+
+                self.px0 = self.box.x0 * self.scale_x
+                self.py0 = self.box.y0 * self.scale_y
+                self.px1 = self.box.x1 * self.scale_x
+                self.py1 = self.box.y1 * self.scale_y
+                self.box_w_px = self.px1 - self.px0
+                self.box_h_px = self.py1 - self.py0
+
+                target_pt = float(font_size_override) if (font_size_override and font_size_override > 0) else max(12.0, min(48.0, self.box.height * 0.62))
+                self.font_px = max(10, int(round(target_pt * self.scale_y)))
+                self.min_font_px = max(8, int(round(8.0 * self.scale_y)))
+                self.available_w_px = max(16.0, self.box_w_px - (12.0 * self.scale_x))
+
+                color_rgb = hex_to_rgb_tuple(text_color_hex or "#1A1A1A")
+                self.fill_rgb = (
+                    int(round(color_rgb[0] * 255)),
+                    int(round(color_rgb[1] * 255)),
+                    int(round(color_rgb[2] * 255)),
+                )
+        finally:
+            doc.close()
+
+    def get_fitz_font_for_name(self, recipient_name: str) -> fitz.Font:
+        if self.custom_fitz_font is not None:
+            if font_supports_text(self.custom_fitz_font, recipient_name):
+                return self.custom_fitz_font
+        if is_ascii(recipient_name):
+            return self.helv_font
+        return get_fallback_unicode_font(recipient_name)
+
+    def get_pil_font_for_name(self, recipient_name: str, font_px: int):
+        use_custom = self.custom_fitz_font is not None and font_supports_text(self.custom_fitz_font, recipient_name)
+        cache_key = (font_px, "custom" if use_custom else ("ascii" if is_ascii(recipient_name) else recipient_name))
+        cached = self.pil_font_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        loaded = load_pil_font(recipient_name, font_px, self.resolved_font_bytes if use_custom else None)
+        if len(self.pil_font_cache) < 64:
+            self.pil_font_cache[cache_key] = loaded
+        return loaded
+
+
+def generate_from_context(ctx: PreparedTemplateContext, recipient_name: str) -> bytes:
+    """Generate a single personalized PDF reusing pre-loaded template, font, and background."""
+    if not ctx.is_placeholder_mode:
+        bg_img = ctx.base_bg_img.copy()
+        draw = ImageDraw.Draw(bg_img)
+        font_px = ctx.font_px
+        pil_font = ctx.get_pil_font_for_name(recipient_name, font_px)
+        bbox = draw.textbbox((0, 0), recipient_name, font=pil_font)
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+
+        if ctx.auto_fit and text_w > ctx.available_w_px and text_w > 0:
+            font_px = max(ctx.min_font_px, int(font_px * (ctx.available_w_px / text_w) * 0.96))
+            pil_font = ctx.get_pil_font_for_name(recipient_name, font_px)
+            bbox = draw.textbbox((0, 0), recipient_name, font=pil_font)
+            text_w = bbox[2] - bbox[0]
+            text_h = bbox[3] - bbox[1]
+            while text_w > ctx.available_w_px and font_px > ctx.min_font_px:
+                font_px = max(ctx.min_font_px, font_px - 2)
+                pil_font = ctx.get_pil_font_for_name(recipient_name, font_px)
+                bbox = draw.textbbox((0, 0), recipient_name, font=pil_font)
+                text_w = bbox[2] - bbox[0]
+                text_h = bbox[3] - bbox[1]
+
+        pad_px = 6.0 * ctx.scale_x
+        if ctx.alignment == "left":
+            tx = ctx.px0 + pad_px - bbox[0]
+        elif ctx.alignment == "right":
+            tx = ctx.px1 - pad_px - text_w - bbox[0]
+        else:
+            tx = ctx.px0 + (ctx.box_w_px - text_w) / 2.0 - bbox[0]
+
+        ty = ctx.py0 + (ctx.box_h_px - text_h) / 2.0 - bbox[1]
+        stroke_w = max(1, int(round(font_px * 0.03))) if ctx.needs_faux_bold else 0
+        ls_px = ctx.letter_spacing * ctx.scale_x
+
+        if abs(ls_px) > 0.1 and len(recipient_name) > 1:
+            char_widths = [draw.textlength(ch, font=pil_font) for ch in recipient_name]
+            total_ls_w = sum(char_widths) + ls_px * (len(recipient_name) - 1)
+            if ctx.alignment == "left":
+                cx_pos = ctx.px0 + pad_px
+            elif ctx.alignment == "right":
+                cx_pos = ctx.px1 - pad_px - total_ls_w
+            else:
+                cx_pos = ctx.px0 + (ctx.box_w_px - total_ls_w) / 2.0
+            for ch, cw in zip(recipient_name, char_widths):
+                draw.text((cx_pos, ty), ch, font=pil_font, fill=ctx.fill_rgb, stroke_width=stroke_w, stroke_fill=ctx.fill_rgb)
+                cx_pos += cw + ls_px
+        else:
+            draw.text((tx, ty), recipient_name, font=pil_font, fill=ctx.fill_rgb, stroke_width=stroke_w, stroke_fill=ctx.fill_rgb)
+
+        img_out = io.BytesIO()
+        bg_img.save(img_out, format="JPEG", quality=93, subsampling=0)
+        composited_jpg = img_out.getvalue()
+
+        out_doc = fitz.open()
+        try:
+            if ctx.page_count == 1:
+                new_page = out_doc.new_page(width=ctx.page_width, height=ctx.page_height)
+                new_page.insert_image(new_page.rect, stream=composited_jpg)
+            else:
+                orig_doc = fitz.open(stream=ctx.template_bytes, filetype="pdf")
+                try:
+                    for p_idx in range(ctx.page_count):
+                        if p_idx == ctx.target_page_index:
+                            new_page = out_doc.new_page(width=ctx.page_width, height=ctx.page_height)
+                            new_page.insert_image(new_page.rect, stream=composited_jpg)
+                        else:
+                            out_doc.insert_pdf(orig_doc, from_page=p_idx, to_page=p_idx)
+                finally:
+                    orig_doc.close()
+            return out_doc.tobytes(deflate=True)
+        finally:
+            out_doc.close()
+
+    # Placeholder mode ({{NAME}} already pre-redacted)
+    doc = fitz.open(stream=ctx.redacted_template_bytes, filetype="pdf")
+    try:
+        font_obj = ctx.get_fitz_font_for_name(recipient_name)
+        margin = 36.0
+        for p_idx, page_locs in ctx.by_page.items():
+            page = doc[p_idx]
+            page_width = page.rect.width
+            for loc in page_locs:
+                r = loc["rect"]
+                cx = (r.x0 + r.x1) / 2.0
+
+                if ctx.font_size_override and ctx.font_size_override > 0:
+                    target_size = float(ctx.font_size_override)
+                elif ctx.preserve_style:
+                    target_size = float(loc["font_size"])
+                else:
+                    target_size = 24.0
+
+                if ctx.text_color_hex and not ctx.preserve_style:
+                    color_rgb = hex_to_rgb_tuple(ctx.text_color_hex)
+                elif ctx.preserve_style:
+                    color_rgb = loc["color_rgb"]
+                else:
+                    color_rgb = (0.1, 0.1, 0.1)
+
+                half_available = max(r.width / 2.0, min(cx - margin, page_width - margin - cx))
+                available_width = max(r.width, half_available * 2.0)
+
+                fontsize = target_size
+                text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
+                if ctx.auto_fit and text_width > available_width and text_width > 0:
+                    fontsize = max(8.0, fontsize * (available_width / text_width) * 0.97)
+                    text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
+                    while text_width > available_width and fontsize > 8.0:
+                        fontsize = max(8.0, fontsize - 0.5)
+                        text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
+
+                baseline_y = loc["origin_y"] - max(0.0, (target_size - fontsize) * 0.25)
+                if abs(ctx.letter_spacing) > 0.05 and len(recipient_name) > 1:
+                    char_ws = [font_obj.text_length(ch, fontsize=fontsize) for ch in recipient_name]
+                    total_w = sum(char_ws) + ctx.letter_spacing * (len(recipient_name) - 1)
+                    cur_x = cx - (total_w / 2.0)
+                    tw = fitz.TextWriter(page.rect)
+                    for ch, cw in zip(recipient_name, char_ws):
+                        tw.append((cur_x, baseline_y), ch, font=font_obj, fontsize=fontsize)
+                        cur_x += cw + ctx.letter_spacing
+                    tw.write_text(page, color=color_rgb)
+                else:
+                    x_start = cx - (text_width / 2.0)
+                    tw = fitz.TextWriter(page.rect)
+                    tw.append((x_start, baseline_y), recipient_name, font=font_obj, fontsize=fontsize)
+                    tw.write_text(page, color=color_rgb)
+
+        return doc.tobytes(deflate=True)
+    finally:
+        doc.close()
+
+
 def personalize_single_certificate(
     template_bytes: bytes,
     recipient_name: str,
@@ -1788,216 +2058,88 @@ def personalize_single_certificate(
 ) -> bytes:
     """
     Create a single personalized certificate PDF from the original template bytes.
-    Supports both {{NAME}} placeholder replacement and manual rectangular selection
-    for authorized blank image-based or mixed PDF templates.
-    Each call opens a fresh copy of template_bytes so certificates never bleed into each other.
     """
-    resolved_font_bytes, needs_faux_bold, _ = resolve_font_bytes(
+    ctx = PreparedTemplateContext(
+        template_bytes=template_bytes,
+        custom_font_bytes=custom_font_bytes,
+        auto_fit=auto_fit,
+        preserve_style=preserve_style,
+        font_size_override=font_size_override,
+        selection_box=selection_box,
+        text_color_hex=text_color_hex,
+        alignment=alignment,
         font_id=font_id,
         bold=bold,
         italic=italic,
-        custom_font_bytes=custom_font_bytes,
+        letter_spacing=letter_spacing,
     )
+    return generate_from_context(ctx, recipient_name)
 
-    doc = fitz.open(stream=template_bytes, filetype="pdf")
-    try:
-        if resolved_font_bytes:
-            custom_font = fitz.Font(fontbuffer=resolved_font_bytes)
-            font_obj = custom_font if font_supports_text(custom_font, recipient_name) else get_fallback_unicode_font(recipient_name)
-        else:
-            font_obj = get_fallback_unicode_font(recipient_name)
 
-        locations = extract_placeholder_locations(doc)
+def _update_job_state(job_id: str, flush: bool = False, **fields) -> None:
+    """Thread-safe update of job progress fields, optionally persisting metadata."""
+    with STATE_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return
+        job.update(fields)
+        if flush:
+            save_meta("jobs", job_id, job)
 
-        # Manual selection mode (image-based or blank PDF without {{NAME}})
-        # Renders the blank template at high resolution, draws the name directly
-        # onto the background image, and saves a PDF with identical page dimensions.
-        if not locations:
-            if not selection_box:
-                raise ValueError(
-                    f"Placeholder {PLACEHOLDER_TEXT} not found and no manual recipient-name area was selected."
-                )
 
-            page_index = int(selection_box.get("page_index", 0))
-            if page_index < 0 or page_index >= len(doc):
-                page_index = 0
-            page = doc[page_index]
+def _is_job_cancelled(job_id: str) -> bool:
+    """Check whether a job has been marked cancelled in memory or persisted metadata."""
+    with STATE_LOCK:
+        job = JOBS.get(job_id)
+        if job and job.get("cancelled"):
+            return True
+    persisted = load_meta("jobs", job_id)
+    return bool(persisted and persisted.get("cancelled"))
 
-            x0 = float(selection_box["x0"])
-            y0 = float(selection_box["y0"])
-            x1 = float(selection_box["x1"])
-            y1 = float(selection_box["y1"])
-            box = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-            if box.width < 10 or box.height < 8:
-                raise ValueError("Selected recipient-name area is too small.")
 
-            # Render blank page at high resolution (300 DPI, capped at 4200px max side)
-            max_dim_pt = max(page.rect.width, page.rect.height, 1.0)
-            render_dpi = min(300, max(150, int(4200 * 72.0 / max_dim_pt)))
-            pix = page.get_pixmap(dpi=render_dpi, alpha=False)
-            bg_img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-
-            scale_x = bg_img.width / page.rect.width
-            scale_y = bg_img.height / page.rect.height
-
-            px0 = box.x0 * scale_x
-            py0 = box.y0 * scale_y
-            px1 = box.x1 * scale_x
-            py1 = box.y1 * scale_y
-            box_w_px = px1 - px0
-            box_h_px = py1 - py0
-
-            target_pt = float(font_size_override) if (font_size_override and font_size_override > 0) else max(12.0, min(48.0, box.height * 0.62))
-            font_px = max(10, int(round(target_pt * scale_y)))
-            min_font_px = max(8, int(round(8.0 * scale_y)))
-
-            draw = ImageDraw.Draw(bg_img)
-            pil_font = load_pil_font(recipient_name, font_px, resolved_font_bytes)
-            bbox = draw.textbbox((0, 0), recipient_name, font=pil_font)
-            text_w = bbox[2] - bbox[0]
-            text_h = bbox[3] - bbox[1]
-
-            available_w_px = max(16.0, box_w_px - (12.0 * scale_x))
-            if auto_fit and text_w > available_w_px and text_w > 0:
-                scaled_px = max(min_font_px, int(font_px * (available_w_px / text_w) * 0.96))
-                font_px = scaled_px
-                pil_font = load_pil_font(recipient_name, font_px, resolved_font_bytes)
-                bbox = draw.textbbox((0, 0), recipient_name, font=pil_font)
-                text_w = bbox[2] - bbox[0]
-                text_h = bbox[3] - bbox[1]
-                while text_w > available_w_px and font_px > min_font_px:
-                    font_px = max(min_font_px, font_px - 2)
-                    pil_font = load_pil_font(recipient_name, font_px, resolved_font_bytes)
-                    bbox = draw.textbbox((0, 0), recipient_name, font=pil_font)
-                    text_w = bbox[2] - bbox[0]
-                    text_h = bbox[3] - bbox[1]
-
-            align = (alignment or "center").lower()
-            pad_px = 6.0 * scale_x
-            if align == "left":
-                tx = px0 + pad_px - bbox[0]
-            elif align == "right":
-                tx = px1 - pad_px - text_w - bbox[0]
-            else:
-                tx = px0 + (box_w_px - text_w) / 2.0 - bbox[0]
-
-            ty = py0 + (box_h_px - text_h) / 2.0 - bbox[1]
-
-            color_rgb = hex_to_rgb_tuple(text_color_hex or "#1A1A1A")
-            fill_rgb = (
-                int(round(color_rgb[0] * 255)),
-                int(round(color_rgb[1] * 255)),
-                int(round(color_rgb[2] * 255)),
-            )
-
-            stroke_w = max(1, int(round(font_px * 0.03))) if needs_faux_bold else 0
-            ls_px = float(letter_spacing or 0.0) * scale_x
-            if abs(ls_px) > 0.1 and len(recipient_name) > 1:
-                char_widths = [draw.textlength(ch, font=pil_font) for ch in recipient_name]
-                total_ls_w = sum(char_widths) + ls_px * (len(recipient_name) - 1)
-                if align == "left":
-                    cx_pos = px0 + pad_px
-                elif align == "right":
-                    cx_pos = px1 - pad_px - total_ls_w
-                else:
-                    cx_pos = px0 + (box_w_px - total_ls_w) / 2.0
-                for ch, cw in zip(recipient_name, char_widths):
-                    draw.text((cx_pos, ty), ch, font=pil_font, fill=fill_rgb, stroke_width=stroke_w, stroke_fill=fill_rgb)
-                    cx_pos += cw + ls_px
-            else:
-                draw.text((tx, ty), recipient_name, font=pil_font, fill=fill_rgb, stroke_width=stroke_w, stroke_fill=fill_rgb)
-
-            img_out = io.BytesIO()
-            bg_img.save(img_out, format="PNG", optimize=True)
-            composited_png = img_out.getvalue()
-
-            out_doc = fitz.open()
-            try:
-                for p_idx in range(len(doc)):
-                    if p_idx == page_index:
-                        new_page = out_doc.new_page(width=page.rect.width, height=page.rect.height)
-                        new_page.insert_image(new_page.rect, stream=composited_png)
-                    else:
-                        out_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
-                return out_doc.tobytes(garbage=3, deflate=True)
-            finally:
-                out_doc.close()
-
-        # Placeholder mode ({{NAME}} found)
-        by_page: dict[int, list[dict]] = {}
-        for loc in locations:
-            by_page.setdefault(loc["page_index"], []).append(loc)
-
-        for page_index, page_locs in by_page.items():
-            page = doc[page_index]
-            page_width = page.rect.width
-            margin = 36.0
-
-            # Step 1: Redact all {{NAME}} placeholders without filling over background art
-            for loc in page_locs:
-                r = loc["rect"]
-                redact_rect = fitz.Rect(r.x0 - 1.0, r.y0 - 1.0, r.x1 + 1.0, r.y1 + 1.0)
-                page.add_redact_annot(redact_rect, fill=False)
-
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
-
-            # Step 2: Insert replacement text at each placeholder's position
-            for loc in page_locs:
-                r = loc["rect"]
-                cx = (r.x0 + r.x1) / 2.0
-
-                if font_size_override and font_size_override > 0:
-                    target_size = float(font_size_override)
-                elif preserve_style:
-                    target_size = float(loc["font_size"])
-                else:
-                    target_size = 24.0
-
-                if text_color_hex and not preserve_style:
-                    color_rgb = hex_to_rgb_tuple(text_color_hex)
-                elif preserve_style:
-                    color_rgb = loc["color_rgb"]
-                else:
-                    color_rgb = (0.1, 0.1, 0.1)
-
-                half_available = max(
-                    r.width / 2.0,
-                    min(cx - margin, page_width - margin - cx),
-                )
-                available_width = max(r.width, half_available * 2.0)
-
-                fontsize = target_size
-                text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
-
-                if auto_fit and text_width > available_width and text_width > 0:
-                    scaled = fontsize * (available_width / text_width) * 0.97
-                    fontsize = max(8.0, scaled)
-                    text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
-                    while text_width > available_width and fontsize > 8.0:
-                        fontsize = max(8.0, fontsize - 0.5)
-                        text_width = font_obj.text_length(recipient_name, fontsize=fontsize)
-
-                baseline_y = loc["origin_y"] - max(0.0, (target_size - fontsize) * 0.25)
-                ls_pt = float(letter_spacing or 0.0)
-                if abs(ls_pt) > 0.05 and len(recipient_name) > 1:
-                    char_ws = [font_obj.text_length(ch, fontsize=fontsize) for ch in recipient_name]
-                    total_w = sum(char_ws) + ls_pt * (len(recipient_name) - 1)
-                    x_start = cx - (total_w / 2.0)
-                    tw = fitz.TextWriter(page.rect)
-                    cur_x = x_start
-                    for ch, cw in zip(recipient_name, char_ws):
-                        tw.append((cur_x, baseline_y), ch, font=font_obj, fontsize=fontsize)
-                        cur_x += cw + ls_pt
-                    tw.write_text(page, color=color_rgb)
-                else:
-                    x_start = cx - (text_width / 2.0)
-                    tw = fitz.TextWriter(page.rect)
-                    tw.append((x_start, baseline_y), recipient_name, font=font_obj, fontsize=fontsize)
-                    tw.write_text(page, color=color_rgb)
-
-        return doc.tobytes(garbage=3, deflate=True)
-    finally:
-        doc.close()
+def _build_job_snapshot(job: dict) -> dict:
+    """Build a consistent JSON-serializable progress/result snapshot for a job."""
+    total = max(0, int(job.get("total", 0)))
+    processed = min(total, max(0, int(job.get("processed", 0))))
+    remaining = max(0, total - processed)
+    percent = round((processed / total) * 100, 1) if total > 0 else 0.0
+    status = job.get("status", "processing")
+    token = job.get("download_token", "")
+    job_id = job.get("job_id", "")
+    indiv_links = (
+        [
+            {
+                "name": item["name"],
+                "filename": item["filename"],
+                "url": f"/download/{job_id}/file/{item['filename']}?token={token}",
+            }
+            for item in job.get("individual_pdfs", [])
+        ]
+        if status == "completed"
+        else []
+    )
+    return {
+        "job_id": job_id,
+        "status": status,
+        "stage": job.get("stage", "generating"),
+        "cancelled": bool(job.get("cancelled", False)),
+        "template_filename": job.get("template_filename", ""),
+        "total": total,
+        "processed": processed,
+        "remaining": remaining,
+        "percent": 100.0 if status == "completed" else percent,
+        "generated_count": job.get("generated_count", 0),
+        "failed_count": job.get("failed_count", 0),
+        "duplicates_removed": job.get("duplicates_removed", 0),
+        "current_name": job.get("current_name", ""),
+        "failures": job.get("failures", []),
+        "failed_names": [f.get("name", "") for f in job.get("failures", []) if f.get("name")],
+        "zip_size_bytes": job.get("zip_size_bytes", 0),
+        "zip_size_formatted": format_bytes(job.get("zip_size_bytes", 0)),
+        "download_url": f"/download/{job_id}?token={token}" if status == "completed" and job.get("generated_count", 0) > 0 else None,
+        "individual_pdfs": indiv_links,
+        "error": job.get("error"),
+    }
 
 
 def run_generation_job(
@@ -2017,40 +2159,65 @@ def run_generation_job(
     italic: bool = False,
     letter_spacing: float = 0.0,
 ) -> None:
-    """Execute bulk PDF generation in per-job isolated storage and package into a ZIP archive."""
+    """Execute bulk PDF generation using a single prepared context and stream to ZIP on disk."""
     zip_path = ZIPS_DIR / f"{job_id}.zip"
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
     zip_key = f"zips/{job_id}.zip"
-    job_pdf_dir = GENERATED_PDFS_DIR / job_id
-    job_pdf_dir.mkdir(parents=True, exist_ok=True)
     used_filenames: set[str] = set()
     failures: list[dict] = []
     individual_pdfs: list[dict] = []
     generated_count = 0
+    processed_count = 0
 
     try:
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        _update_job_state(job_id, flush=True, stage="preparing_template")
+        ctx = PreparedTemplateContext(
+            template_bytes=template_bytes,
+            custom_font_bytes=custom_font_bytes,
+            auto_fit=auto_fit,
+            preserve_style=preserve_style,
+            font_size_override=font_size_override,
+            selection_box=selection_box,
+            text_color_hex=text_color_hex,
+            alignment=alignment,
+            font_id=font_id,
+            bold=bold,
+            italic=italic,
+            letter_spacing=letter_spacing,
+        )
+
+        _update_job_state(job_id, flush=True, stage="loading_fonts")
+        if _is_job_cancelled(job_id):
+            _update_job_state(job_id, flush=True, status="cancelled", stage="cancelled", cancelled=True)
+            return
+
+        _update_job_state(job_id, flush=True, stage="generating")
+        store_individual = not STORAGE.use_blob
+
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for idx, name in enumerate(names, start=1):
-                try:
-                    pdf_bytes = personalize_single_certificate(
-                        template_bytes=template_bytes,
-                        recipient_name=name,
-                        custom_font_bytes=custom_font_bytes,
-                        auto_fit=auto_fit,
-                        preserve_style=preserve_style,
-                        font_size_override=font_size_override,
-                        selection_box=selection_box,
-                        text_color_hex=text_color_hex,
-                        alignment=alignment,
-                        font_id=font_id,
-                        bold=bold,
-                        italic=italic,
-                        letter_spacing=letter_spacing,
+                if _is_job_cancelled(job_id):
+                    _update_job_state(
+                        job_id,
+                        flush=True,
+                        status="cancelled",
+                        stage="cancelled",
+                        cancelled=True,
+                        processed=processed_count,
+                        generated_count=generated_count,
+                        failed_count=len(failures),
+                        failures=failures,
                     )
+                    return
+                try:
+                    pdf_bytes = generate_from_context(ctx, name)
                     out_name = make_unique_pdf_filename(filename_prefix, name, used_filenames)
-                    pdf_key = f"generated_pdfs/{job_id}/{out_name}"
-                    pdf_locator = STORAGE.put_bytes(pdf_key, pdf_bytes, content_type="application/pdf")
                     zf.writestr(out_name, pdf_bytes)
+                    pdf_key = None
+                    pdf_locator = None
+                    if store_individual:
+                        pdf_key = f"generated_pdfs/{job_id}/{out_name}"
+                        pdf_locator = STORAGE.put_bytes(pdf_key, pdf_bytes, content_type="application/pdf")
                     individual_pdfs.append({
                         "name": name,
                         "filename": out_name,
@@ -2061,37 +2228,52 @@ def run_generation_job(
                 except Exception as exc:
                     failures.append({"name": name, "error": str(exc)})
 
-                with STATE_LOCK:
-                    if job_id in JOBS:
-                        JOBS[job_id]["processed"] = idx
-                        JOBS[job_id]["generated_count"] = generated_count
-                        JOBS[job_id]["failed_count"] = len(failures)
-                        JOBS[job_id]["current_name"] = name
-                        save_meta("jobs", job_id, JOBS[job_id])
+                processed_count = idx
+                should_flush = (idx % BATCH_META_FLUSH_EVERY == 0) or (idx == len(names))
+                _update_job_state(
+                    job_id,
+                    flush=should_flush,
+                    processed=idx,
+                    generated_count=generated_count,
+                    failed_count=len(failures),
+                    current_name=name,
+                    failures=failures,
+                )
 
-        zip_bytes = zip_buf.getvalue()
+        _update_job_state(job_id, flush=True, stage="creating_zip")
         zip_locator = None
-        if generated_count > 0:
-            zip_locator = STORAGE.put_bytes(zip_key, zip_bytes, content_type="application/zip")
+        zip_size = 0
+        if generated_count > 0 and zip_path.exists():
+            zip_size = zip_path.stat().st_size
+            if STORAGE.use_blob:
+                zip_locator = STORAGE.put_bytes(zip_key, zip_path.read_bytes(), content_type="application/zip")
+            else:
+                zip_locator = str(zip_path)
 
-        with STATE_LOCK:
-            if job_id in JOBS:
-                JOBS[job_id]["status"] = "completed" if generated_count > 0 else "failed"
-                JOBS[job_id]["zip_path"] = str(zip_path) if generated_count > 0 else None
-                JOBS[job_id]["zip_key"] = zip_key if generated_count > 0 else None
-                JOBS[job_id]["zip_locator"] = zip_locator
-                JOBS[job_id]["zip_size_bytes"] = len(zip_bytes) if generated_count > 0 else 0
-                JOBS[job_id]["individual_pdfs"] = individual_pdfs
-                JOBS[job_id]["failures"] = failures
-                JOBS[job_id]["completed_at"] = time.time()
-                save_meta("jobs", job_id, JOBS[job_id])
+        _update_job_state(job_id, flush=True, stage="preparing_download")
+        final_status = "completed" if generated_count > 0 else "failed"
+        _update_job_state(
+            job_id,
+            flush=True,
+            status=final_status,
+            stage="completed" if final_status == "completed" else "failed",
+            zip_path=str(zip_path) if generated_count > 0 else None,
+            zip_key=zip_key if generated_count > 0 else None,
+            zip_locator=zip_locator,
+            zip_size_bytes=zip_size,
+            individual_pdfs=individual_pdfs,
+            failures=failures,
+            completed_at=time.time(),
+        )
     except Exception:
         logger.exception("Generation job %s failed", job_id)
-        with STATE_LOCK:
-            if job_id in JOBS:
-                JOBS[job_id]["status"] = "failed"
-                JOBS[job_id]["error"] = "An unexpected error occurred during certificate generation."
-                save_meta("jobs", job_id, JOBS[job_id])
+        _update_job_state(
+            job_id,
+            flush=True,
+            status="failed",
+            stage="failed",
+            error="An unexpected error occurred during certificate generation.",
+        )
 
 
 @app.route("/", methods=["GET"])
@@ -2645,6 +2827,153 @@ def preview_recipients():
     })
 
 
+def _process_job_chunk(job_id: str, chunk_size: int = BATCH_CHUNK_SIZE) -> dict:
+    """Process up to `chunk_size` remaining certificates for a chunked generation job."""
+    with STATE_LOCK:
+        job = JOBS.get(job_id) or load_meta("jobs", job_id)
+        batch_cfg = load_meta("batch_cfg", job_id)
+    if not job or not batch_cfg:
+        raise KeyError("Job or batch configuration not found.")
+
+    if job.get("cancelled") or job.get("status") == "cancelled":
+        job["status"] = "cancelled"
+        job["stage"] = "cancelled"
+        with STATE_LOCK:
+            JOBS[job_id] = job
+            save_meta("jobs", job_id, job)
+        return _build_job_snapshot(job)
+
+    names: list[str] = batch_cfg["names"]
+    next_index = int(batch_cfg.get("next_index", 0))
+    total = len(names)
+
+    if next_index >= total:
+        return _build_job_snapshot(job)
+
+    # Load template & optional custom font bytes from storage
+    tpl_key = batch_cfg["template_key"]
+    tpl_locator = batch_cfg.get("template_locator")
+    template_bytes = STORAGE.get_bytes(tpl_key, blob_url=tpl_locator)
+    if not template_bytes:
+        raise FileNotFoundError("Template bytes for chunked job are unavailable.")
+
+    custom_font_bytes = None
+    if batch_cfg.get("custom_font_key"):
+        custom_font_bytes = STORAGE.get_bytes(
+            batch_cfg["custom_font_key"], blob_url=batch_cfg.get("custom_font_locator")
+        )
+
+    job["stage"] = "preparing_template" if next_index == 0 else "generating"
+    ctx = PreparedTemplateContext(
+        template_bytes=template_bytes,
+        custom_font_bytes=custom_font_bytes,
+        auto_fit=batch_cfg["auto_fit"],
+        preserve_style=batch_cfg["preserve_style"],
+        font_size_override=batch_cfg["font_size_override"],
+        selection_box=batch_cfg["selection_box"],
+        text_color_hex=batch_cfg["text_color_hex"],
+        alignment=batch_cfg["alignment"],
+        font_id=batch_cfg["font_id"],
+        bold=batch_cfg["bold"],
+        italic=batch_cfg["italic"],
+        letter_spacing=batch_cfg["letter_spacing"],
+    )
+
+    zip_path = ZIPS_DIR / f"{job_id}.zip"
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    zip_key = f"zips/{job_id}.zip"
+
+    # If resuming on a fresh serverless instance, pull partial ZIP from Blob if present
+    if next_index > 0 and STORAGE.use_blob and not zip_path.exists() and job.get("zip_locator"):
+        existing_zip = STORAGE.get_bytes(zip_key, blob_url=job.get("zip_locator"))
+        if existing_zip:
+            zip_path.write_bytes(existing_zip)
+
+    used_filenames = set(batch_cfg.get("used_filenames", []))
+    failures = list(job.get("failures", []))
+    individual_pdfs = list(job.get("individual_pdfs", []))
+    generated_count = int(job.get("generated_count", 0))
+    processed_count = int(job.get("processed", 0))
+    store_individual = not STORAGE.use_blob
+
+    end_index = min(total, next_index + chunk_size)
+    chunk_names = names[next_index:end_index]
+    zip_mode = "a" if (next_index > 0 and zip_path.exists()) else "w"
+
+    job["stage"] = "generating"
+    with zipfile.ZipFile(zip_path, zip_mode, compression=zipfile.ZIP_DEFLATED) as zf:
+        for name in chunk_names:
+            if _is_job_cancelled(job_id):
+                job["cancelled"] = True
+                job["status"] = "cancelled"
+                job["stage"] = "cancelled"
+                with STATE_LOCK:
+                    JOBS[job_id] = job
+                    save_meta("jobs", job_id, job)
+                return _build_job_snapshot(job)
+            try:
+                pdf_bytes = generate_from_context(ctx, name)
+                out_name = make_unique_pdf_filename(batch_cfg["filename_prefix"], name, used_filenames)
+                zf.writestr(out_name, pdf_bytes)
+                pdf_key = None
+                pdf_locator = None
+                if store_individual:
+                    pdf_key = f"generated_pdfs/{job_id}/{out_name}"
+                    pdf_locator = STORAGE.put_bytes(pdf_key, pdf_bytes, content_type="application/pdf")
+                individual_pdfs.append({
+                    "name": name,
+                    "filename": out_name,
+                    "key": pdf_key,
+                    "locator": pdf_locator,
+                })
+                generated_count += 1
+            except Exception as exc:
+                failures.append({"name": name, "error": str(exc)})
+            processed_count += 1
+            job["current_name"] = name
+
+    batch_cfg["next_index"] = end_index
+    batch_cfg["used_filenames"] = list(used_filenames)
+
+    is_done = end_index >= total
+    zip_locator = job.get("zip_locator")
+    zip_size = zip_path.stat().st_size if zip_path.exists() else 0
+
+    if generated_count > 0 and zip_path.exists() and (STORAGE.use_blob or is_done):
+        if is_done:
+            job["stage"] = "creating_zip"
+        if STORAGE.use_blob:
+            zip_locator = STORAGE.put_bytes(zip_key, zip_path.read_bytes(), content_type="application/zip")
+        else:
+            zip_locator = str(zip_path)
+
+    job["processed"] = processed_count
+    job["generated_count"] = generated_count
+    job["failed_count"] = len(failures)
+    job["failures"] = failures
+    job["individual_pdfs"] = individual_pdfs
+    job["zip_size_bytes"] = zip_size
+    job["zip_locator"] = zip_locator
+
+    if is_done:
+        final_status = "completed" if generated_count > 0 else "failed"
+        job["status"] = final_status
+        job["stage"] = "completed" if final_status == "completed" else "failed"
+        job["zip_path"] = str(zip_path) if generated_count > 0 else None
+        job["zip_key"] = zip_key if generated_count > 0 else None
+        job["completed_at"] = time.time()
+    else:
+        job["status"] = "processing"
+        job["stage"] = "generating"
+
+    with STATE_LOCK:
+        JOBS[job_id] = job
+        save_meta("jobs", job_id, job)
+        save_meta("batch_cfg", job_id, batch_cfg)
+
+    return _build_job_snapshot(job)
+
+
 @app.route("/generate", methods=["POST"])
 def generate_certificates():
     """Generate personalized PDF certificates and package them into a ZIP file."""
@@ -2779,6 +3108,8 @@ def generate_certificates():
         "job_id": job_id,
         "download_token": download_token,
         "status": "processing",
+        "stage": "preparing_template",
+        "cancelled": False,
         "template_filename": template_filename,
         "total": len(names),
         "processed": 0,
@@ -2800,8 +3131,44 @@ def generate_certificates():
     if not allowed:
         return jsonify({"error": f"Rate limit exceeded. Retry in {retry_after}s."}), 429
 
+    use_chunked = request.form.get("chunked", "false").lower() == "true"
+    if use_chunked:
+        tpl_key = f"tmp/{job_id}_tpl.bin"
+        tpl_locator = STORAGE.put_bytes(tpl_key, template_bytes, content_type="application/octet-stream")
+        font_key = None
+        font_locator = None
+        if custom_font_bytes:
+            font_key = f"tmp/{job_id}_font.bin"
+            font_locator = STORAGE.put_bytes(font_key, custom_font_bytes, content_type="application/octet-stream")
+        batch_cfg = {
+            "job_id": job_id,
+            "template_key": tpl_key,
+            "template_locator": tpl_locator,
+            "custom_font_key": font_key,
+            "custom_font_locator": font_locator,
+            "names": names,
+            "filename_prefix": filename_prefix,
+            "auto_fit": auto_fit,
+            "preserve_style": preserve_style,
+            "font_size_override": font_size_override,
+            "selection_box": selection_box,
+            "text_color_hex": text_color_hex,
+            "alignment": alignment,
+            "font_id": font_id,
+            "bold": bold,
+            "italic": italic,
+            "letter_spacing": letter_spacing,
+            "next_index": 0,
+            "used_filenames": [],
+        }
+        with STATE_LOCK:
+            save_meta("batch_cfg", job_id, batch_cfg)
+        snapshot = _process_job_chunk(job_id, chunk_size=BATCH_CHUNK_SIZE)
+        snapshot["chunked"] = True
+        return jsonify(snapshot), (200 if snapshot["status"] != "processing" else 202)
+
     # On Vercel Serverless Functions, background threads are terminated after response;
-    # execute synchronously unless an external worker handles async jobs.
+    # execute synchronously unless chunked mode is used.
     run_async = (request.form.get("async", "false").lower() == "true") and (not IS_VERCEL)
     if run_async:
         worker = threading.Thread(
@@ -2829,7 +3196,11 @@ def generate_certificates():
         return jsonify({
             "job_id": job_id,
             "status": "processing",
+            "stage": "preparing_template",
             "total": len(names),
+            "processed": 0,
+            "remaining": len(names),
+            "percent": 0.0,
         }), 202
 
     # Synchronous execution
@@ -2860,30 +3231,49 @@ def generate_certificates():
             "failures": job_data.get("failures", []),
         }), 500
 
-    token = job_data.get("download_token", "")
-    indiv_links = [
-        {
-            "name": item["name"],
-            "filename": item["filename"],
-            "url": f"/download/{job_id}/file/{item['filename']}?token={token}",
-        }
-        for item in job_data.get("individual_pdfs", [])
-    ]
+    return jsonify(_build_job_snapshot(job_data))
 
-    return jsonify({
-        "job_id": job_id,
-        "status": job_data["status"],
-        "template_filename": template_filename,
-        "total": job_data["total"],
-        "generated_count": job_data["generated_count"],
-        "failed_count": job_data["failed_count"],
-        "duplicates_removed": duplicates_removed,
-        "failures": job_data["failures"],
-        "zip_size_bytes": job_data["zip_size_bytes"],
-        "zip_size_formatted": format_bytes(job_data["zip_size_bytes"]),
-        "download_url": f"/download/{job_id}?token={token}",
-        "individual_pdfs": indiv_links,
-    })
+
+@app.route("/generate-batch/<job_id>", methods=["POST"])
+def generate_batch_step(job_id: str):
+    """Process the next chunk of certificates for an active chunked generation job."""
+    if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+        return jsonify({"error": "Invalid job ID."}), 400
+    try:
+        snapshot = _process_job_chunk(job_id, chunk_size=BATCH_CHUNK_SIZE)
+        snapshot["chunked"] = True
+        return jsonify(snapshot)
+    except KeyError:
+        return jsonify({"error": "Job not found or expired."}), 404
+    except Exception:
+        logger.exception("Chunked batch step failed for job %s", job_id)
+        _update_job_state(
+            job_id,
+            flush=True,
+            status="failed",
+            stage="failed",
+            error="An unexpected error occurred during batch generation.",
+        )
+        return jsonify({"error": "An unexpected error occurred during batch generation."}), 500
+
+
+@app.route("/cancel/<job_id>", methods=["POST"])
+def cancel_generation_job(job_id: str):
+    """Mark an active generation job as cancelled."""
+    if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+        return jsonify({"error": "Invalid job ID."}), 400
+    with STATE_LOCK:
+        job = JOBS.get(job_id) or load_meta("jobs", job_id)
+        if not job:
+            return jsonify({"error": "Job not found or expired."}), 404
+        if job.get("status") in ("completed", "failed", "cancelled"):
+            return jsonify(_build_job_snapshot(job))
+        job["cancelled"] = True
+        job["status"] = "cancelled"
+        job["stage"] = "cancelled"
+        JOBS[job_id] = job
+        save_meta("jobs", job_id, job)
+    return jsonify(_build_job_snapshot(job))
 
 
 @app.route("/progress/<job_id>", methods=["GET"])
@@ -2896,32 +3286,7 @@ def job_progress(job_id: str):
         job = JOBS.get(job_id) or load_meta("jobs", job_id)
         if not job:
             return jsonify({"error": "Job not found or expired."}), 404
-        token = job.get("download_token", "")
-        indiv_links = [
-            {
-                "name": item["name"],
-                "filename": item["filename"],
-                "url": f"/download/{job_id}/file/{item['filename']}?token={token}",
-            }
-            for item in job.get("individual_pdfs", [])
-        ] if job["status"] == "completed" else []
-        snapshot = {
-            "job_id": job["job_id"],
-            "status": job["status"],
-            "template_filename": job["template_filename"],
-            "total": job["total"],
-            "processed": job["processed"],
-            "generated_count": job["generated_count"],
-            "failed_count": job["failed_count"],
-            "duplicates_removed": job["duplicates_removed"],
-            "current_name": job["current_name"],
-            "failures": job["failures"],
-            "zip_size_bytes": job["zip_size_bytes"],
-            "zip_size_formatted": format_bytes(job["zip_size_bytes"]),
-            "download_url": f"/download/{job_id}?token={token}" if job["status"] == "completed" else None,
-            "individual_pdfs": indiv_links,
-            "error": job["error"],
-        }
+        snapshot = _build_job_snapshot(job)
     return jsonify(snapshot)
 
 
@@ -2981,8 +3346,18 @@ def download_individual_pdf(job_id: str, filename: str):
         matched = next((p for p in job.get("individual_pdfs", []) if p.get("filename") == safe_file), None)
         if not matched:
             return jsonify({"error": "Certificate file not found in this job."}), 404
+        job_zip_key = job.get("zip_key", f"zips/{job_id}.zip")
+        job_zip_locator = job.get("zip_locator")
 
-    pdf_bytes = STORAGE.get_bytes(matched["key"], blob_url=matched.get("locator"))
+    pdf_bytes = None
+    if matched.get("key"):
+        pdf_bytes = STORAGE.get_bytes(matched["key"], blob_url=matched.get("locator"))
+    if not pdf_bytes and job_zip_key:
+        zip_bytes = STORAGE.get_bytes(job_zip_key, blob_url=job_zip_locator)
+        if zip_bytes:
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                if safe_file in zf.namelist():
+                    pdf_bytes = zf.read(safe_file)
     if not pdf_bytes:
         return jsonify({"error": "Certificate file has expired or is unavailable."}), 404
 

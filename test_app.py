@@ -908,6 +908,72 @@ class CertificatePersonalizerTests(unittest.TestCase):
 
         self.client.post("/remove-template", json={"template_id": tid})
 
+    def test_15_chunked_batch_and_cancel(self):
+        tid = self._upload_valid_template()
+        names = [f"Recipient {i:03d}" for i in range(1, 31)]
+
+        # 1. Start chunked generation -> processes first 25
+        res = self.client.post(
+            "/generate",
+            data={
+                "template_id": tid,
+                "names_json": json.dumps(names),
+                "chunked": "true",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res.status_code, 202, res.get_json())
+        p1 = res.get_json()
+        self.assertTrue(p1["chunked"])
+        self.assertEqual(p1["status"], "processing")
+        self.assertEqual(p1["processed"], 25)
+        self.assertEqual(p1["remaining"], 5)
+        job_id = p1["job_id"]
+
+        # 2. Process remaining 5 via /generate-batch/<job_id>
+        res2 = self.client.post(f"/generate-batch/{job_id}")
+        self.assertEqual(res2.status_code, 200, res2.get_json())
+        p2 = res2.get_json()
+        self.assertEqual(p2["status"], "completed")
+        self.assertEqual(p2["processed"], 30)
+        self.assertEqual(p2["remaining"], 0)
+        self.assertEqual(p2["generated_count"], 30)
+        self.assertIsNotNone(p2["download_url"])
+
+        # Verify ZIP contains all 30 readable PDFs
+        dl = self.client.get(p2["download_url"])
+        self.assertEqual(dl.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(dl.data), "r") as zf:
+            entries = zf.namelist()
+            self.assertEqual(len(entries), 30)
+            sample_pdf = fitz.open(stream=zf.read(entries[0]), filetype="pdf")
+            self.assertIn("Recipient 001", sample_pdf[0].get_text())
+            sample_pdf.close()
+
+        # 3. Test cancellation mid-batch
+        res_c1 = self.client.post(
+            "/generate",
+            data={
+                "template_id": tid,
+                "names_json": json.dumps(names),
+                "chunked": "true",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res_c1.status_code, 202)
+        c_job_id = res_c1.get_json()["job_id"]
+
+        cancel_res = self.client.post(f"/cancel/{c_job_id}")
+        self.assertEqual(cancel_res.status_code, 200)
+        self.assertEqual(cancel_res.get_json()["status"], "cancelled")
+
+        # Subsequent batch step respects cancellation
+        after_cancel = self.client.post(f"/generate-batch/{c_job_id}")
+        self.assertEqual(after_cancel.status_code, 200)
+        self.assertEqual(after_cancel.get_json()["status"], "cancelled")
+
+        self.client.post("/remove-template", json={"template_id": tid})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
