@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+.env
+.env.*
+storage/
+uploads/
+outputs/
+*.zip
+.vercel/
+*.log

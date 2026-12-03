@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Certificate Personalizer — Bulk PDF Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <div class="bg-orb orb-1" aria-hidden="true"></div>
+  <div class="bg-orb orb-2" aria-hidden="true"></div>
+
+  <!-- Notification Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- 1. Header -->
+  <header class="app-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <path d="M9 15l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">Certificate Personalizer</h1>
+          <p class="brand-subtitle">Authorized Bulk PDF Personalization &amp; ZIP Packaging</p>
+        </div>
+      </div>
+
+      <div class="header-badges">
+        <span class="badge badge-info">
+          <span class="dot"></span>
+          Local Processing · Max {{ max_batch_size }} Recipients
+        </span>
+        <span class="badge badge-secure">
+          Zero Permanent Storage
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-grid">
+    <!-- Left Column: Inputs -->
+    <div class="left-column">
+
+      <!-- 2. Template Upload Card -->
+      <section class="card glass-card" id="templateCard">
+        <div class="card-header">
+          <div class="step-pill">Step 1</div>
+          <div>
+            <h2>Certificate Template</h2>
+            <p class="card-desc">
+              Upload an authorized blank certificate template in any supported format.
+            </p>
+          </div>
+        </div>
+
+        <div class="dropzone" id="templateDropzone" tabindex="0" role="button" aria-label="Upload certificate template">
+          <input type="file" id="templateFileInput" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.pptx" hidden />
+          <div class="dropzone-icon">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <p class="dropzone-title">Drag &amp; drop your certificate template here</p>
+          <p class="dropzone-hint">or <span class="link-accent">browse files</span> · Supported: <strong>PDF, PNG, JPG, JPEG, WEBP, DOCX, PPTX</strong> (max 20 MB)</p>
+        </div>
+
+        <div id="templateUploading" class="inline-loader hidden">
+          <span class="spinner"></span>
+          <span>Processing template &amp; scanning document...</span>
+        </div>
+
+        <div id="templateInfo" class="file-meta-card hidden">
+          <div class="file-meta-main">
+            <div class="file-icon pdf-icon" id="templateFormatBadge">PDF</div>
+            <div class="file-details">
+              <div class="file-name" id="templateFilename">—</div>
+              <div class="file-sub" id="templateMetaDetails">—</div>
+            </div>
+          </div>
+          <div class="file-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="replaceTemplateBtn">Replace</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="removeTemplateBtn">Remove</button>
+          </div>
+        </div>
+
+        <div id="templatePreviewBox" class="template-preview-box hidden">
+          <div class="preview-box-header">
+            <div class="preview-title-group">
+              <span>Authorized Template Preview</span>
+              <span class="badge-mini" id="classificationBadge">—</span>
+            </div>
+            <div class="preview-actions-inline">
+              <div id="pageSelectorWrap" class="page-selector-wrap hidden">
+                <label for="templatePageSelect">Page:</label>
+                <select id="templatePageSelect" class="page-select"></select>
+              </div>
+              <span class="badge-mini" id="templateDiagBadge">Verified</span>
+              <button type="button" class="btn btn-ghost btn-xs hidden" id="resetSelectionBtn">Reset Box</button>
+            </div>
+          </div>
+
+          <p id="manualSelectHint" class="manual-hint hidden">
+            <strong>Manual Name Placement:</strong> Drag on the certificate below to draw a rectangle over the blank recipient-name area. You can drag the box to move or use its bottom-right handle to resize.
+          </p>
+
+          <div class="preview-stage" id="previewStage">
+            <canvas id="pdfPreviewCanvas" class="template-preview-img hidden"></canvas>
+            <img id="templatePreviewImg" class="template-preview-img hidden" alt="Authorized certificate template preview" draggable="false" />
+            <div id="selectionBox" class="selection-box hidden">
+              <span id="selectionSampleLabel" class="selection-sample-label">Priya Sharma</span>
+              <div id="selectionResizeHandle" class="selection-resize-handle" title="Drag to resize"></div>
+            </div>
+          </div>
+
+          <div id="selectionCoordsBar" class="coords-bar hidden">
+            <span id="selectionCoordsText">No area selected</span>
+            <button type="button" class="btn btn-secondary btn-xs" id="renderLivePreviewBtn">
+              Render Live Sample Preview
+            </button>
+          </div>
+
+          <div id="liveSampleBox" class="live-sample-box hidden">
+            <div class="preview-box-header">
+              <span>Live Backend Preview (Actual PyMuPDF Output)</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="closeLivePreviewBtn">Hide</button>
+            </div>
+            <img id="liveSampleImg" class="template-preview-img" alt="Live rendered sample certificate" />
+          </div>
+        </div>
+
+        <div id="ocrDiagnosticBox" class="diagnostic-box hidden">
+          <div class="diagnostic-header">
+            <strong>Tesseract OCR Analysis</strong>
+            <span class="badge-mini" id="ocrConfidencePill">—</span>
+          </div>
+          <p class="diagnostic-message" id="ocrMessage"></p>
+          <div id="ocrSuggestedWrap" class="hidden" style="margin-bottom: 8px;">
+            <button type="button" class="btn btn-secondary btn-xs" id="useOcrBoxBtn">Use OCR-Detected Placeholder Box</button>
+          </div>
+          <details class="diagnostic-details">
+            <summary>Recognized OCR Text</summary>
+            <pre id="ocrExtractedText" class="diagnostic-pre"></pre>
+          </details>
+        </div>
+
+        <div id="pdfDiagnosticBox" class="diagnostic-box hidden">
+          <div class="diagnostic-header">
+            <strong id="diagnosticTitle">PDF Text Diagnostics</strong>
+            <span class="badge-mini" id="diagnosticStatusPill">—</span>
+          </div>
+          <p class="diagnostic-message" id="diagnosticMessage"></p>
+          <details class="diagnostic-details">
+            <summary>Extracted Selectable Text from PDF</summary>
+            <pre id="diagnosticExtractedText" class="diagnostic-pre"></pre>
+          </details>
+        </div>
+
+        <div class="info-callout">
+          <strong>Authorized Use Notice:</strong> Only use authorized blank certificate templates (either with a <code>&#123;&#123;NAME&#125;&#125;</code> placeholder or a blank name area). Do not upload or alter already-issued credentials.
+        </div>
+      </section>
+
+      <!-- 3. Recipient Names Card -->
+      <section class="card glass-card" id="recipientsCard">
+        <div class="card-header">
+          <div class="step-pill">Step 2</div>
+          <div>
+            <h2>Recipient Names</h2>
+            <p class="card-desc">
+              Enter names directly, upload a TXT/CSV file, or use both — duplicates are automatically removed while preserving order.
+            </p>
+          </div>
+        </div>
+
+        <div class="recipients-split">
+          <!-- Method 1: Direct Text Input -->
+          <div class="sub-panel">
+            <div class="sub-panel-header">
+              <label for="namesTextarea" class="sub-title">Method 1: Direct Text Input</label>
+              <div class="sub-actions">
+                <span class="counter-pill"><span id="manualCount">0</span> entered</span>
+                <button type="button" class="btn btn-ghost btn-xs" id="clearTextBtn">Clear</button>
+              </div>
+            </div>
+            <textarea
+              id="namesTextarea"
+              class="names-textarea"
+              rows="7"
+              placeholder="Enter one recipient name per line&#10;Priya Sharma&#10;Rahul Kumar&#10;Ananya Rao&#10;Akash Kumar"
+            ></textarea>
+          </div>
+
+          <!-- Method 2: Universal Recipient File Upload -->
+          <div class="sub-panel">
+            <div class="sub-panel-header">
+              <span class="sub-title">Method 2: Universal File Upload</span>
+              <div class="sub-actions">
+                <span class="counter-pill"><span id="importedCount">0</span> confirmed</span>
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="clearFileBtn">Clear</button>
+              </div>
+            </div>
+
+            <div class="dropzone dropzone-compact" id="listDropzone" tabindex="0" role="button" aria-label="Upload recipient list file">
+              <input type="file" id="listFileInput" accept=".txt,.csv,.xlsx,.xls,.docx,.pdf,.json,.png,.jpg,.jpeg" hidden />
+              <p class="dropzone-title">Drop file here or <span class="link-accent">browse</span></p>
+              <p class="dropzone-hint">Supported: <strong>TXT, CSV, XLSX, XLS, DOCX, PDF, JSON, PNG, JPG, JPEG</strong></p>
+            </div>
+
+            <div id="importedFileInfo" class="imported-box hidden">
+              <div class="imported-header">
+                <span id="importedFilename" class="imported-filename">—</span>
+                <span id="importedBadge" class="badge-mini">0 records</span>
+              </div>
+              <div id="importedPreviewList" class="chip-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recipient Review Screen (Always required before confirming imported files) -->
+        <div id="recipientReviewPanel" class="review-panel hidden">
+          <div class="review-header">
+            <div>
+              <h3>Review Extracted Recipients</h3>
+              <p class="field-hint" id="reviewSubtext">Verify, edit, add, or remove names before confirming.</p>
+            </div>
+            <div class="review-badges">
+              <span class="badge-mini" id="reviewCountBadge">0 extracted</span>
+              <span class="badge-mini badge-warn hidden" id="reviewDupBadge">0 duplicates</span>
+            </div>
+          </div>
+
+          <!-- Dynamic format-specific selectors (Sheet, Column, Source, JSON Field) -->
+          <div id="reviewSelectors" class="review-selectors hidden">
+            <div id="reviewSheetWrap" class="review-select-group hidden">
+              <label for="reviewSheetSelect">Sheet:</label>
+              <select id="reviewSheetSelect" class="page-select"></select>
+            </div>
+            <div id="reviewColumnWrap" class="review-select-group hidden">
+              <label for="reviewColumnSelect">Name Column:</label>
+              <select id="reviewColumnSelect" class="page-select"></select>
+            </div>
+            <div id="reviewSourceWrap" class="review-select-group hidden">
+              <label for="reviewSourceSelect">Document Source:</label>
+              <select id="reviewSourceSelect" class="page-select"></select>
+            </div>
+            <div id="reviewFieldWrap" class="review-select-group hidden">
+              <label for="reviewFieldSelect">JSON Field:</label>
+              <select id="reviewFieldSelect" class="page-select"></select>
+            </div>
+          </div>
+
+          <div class="review-add-bar">
+            <input type="text" id="reviewAddInput" class="text-input" placeholder="Add a recipient name manually..." />
+            <button type="button" class="btn btn-secondary btn-sm" id="reviewAddBtn">+ Add</button>
+          </div>
+
+          <div id="reviewEditableList" class="review-list"></div>
+
+          <div class="review-footer">
+            <button type="button" class="btn btn-ghost btn-sm" id="reviewCancelBtn">Cancel Import</button>
+            <button type="button" class="btn btn-success btn-sm" id="reviewConfirmBtn">Confirm Recipient List</button>
+          </div>
+        </div>
+
+        <!-- Combined & Deduplicated Preview -->
+        <div class="preview-bar">
+          <div class="preview-stats" id="previewStatsText">
+            Add names above to preview the combined deduplicated recipient list.
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="validateListBtn">
+            Validate &amp; Preview List
+          </button>
+        </div>
+
+        <div id="combinedPreviewBox" class="combined-preview hidden">
+          <div class="combined-header">
+            <span>Combined Unique Recipients (<strong id="combinedCount">0</strong>)</span>
+            <span class="muted" id="duplicatesBadge">0 duplicates removed</span>
+          </div>
+          <div id="combinedChips" class="chip-list"></div>
+        </div>
+      </section>
+
+      <!-- 4. Live Font Preview Gallery Card -->
+      <section class="card glass-card" id="fontCard">
+        <div class="card-header">
+          <div class="step-pill">Step 3</div>
+          <div>
+            <h2>Live Font Preview Gallery</h2>
+            <p class="card-desc">
+              Preview your recipient name in real <code>.ttf</code>/<code>.otf</code> fonts across categories, or upload your own font file.
+            </p>
+          </div>
+        </div>
+
+        <div class="gallery-toolbar">
+          <div class="gallery-sample-wrap">
+            <label for="gallerySampleInput" class="sub-title">Preview Name in All Fonts:</label>
+            <input type="text" id="gallerySampleInput" class="text-input" value="Priya Sharma" placeholder="Type a name to preview..." />
+          </div>
+          <div class="selected-font-pill" id="selectedFontPill">
+            Selected: <strong id="selectedFontName">Auto (Template / Unicode Fallback)</strong>
+            <button type="button" class="btn btn-ghost btn-xs hidden" id="clearSelectedFontBtn">Reset</button>
+          </div>
+        </div>
+
+        <div class="category-pills" id="fontCategoryPills" role="tablist" aria-label="Font categories">
+          <button type="button" class="cat-pill active" data-category="All">All</button>
+        </div>
+
+        <div class="font-gallery-grid" id="fontGalleryGrid">
+          <div class="gallery-loading">Loading real font files...</div>
+        </div>
+
+        <div class="dropzone dropzone-compact" id="fontDropzone" tabindex="0" role="button" aria-label="Upload TTF or OTF font" style="margin-top: 16px;">
+          <input type="file" id="fontFileInput" accept=".ttf,.otf" hidden />
+          <p class="dropzone-title">Upload custom <code>.ttf</code> or <code>.otf</code> font — <span class="link-accent">browse</span> or drop here</p>
+          <p class="dropzone-hint">Uploaded fonts are added to the Live Font Preview Gallery automatically</p>
+        </div>
+
+        <div id="fontInfo" class="file-meta-card hidden">
+          <div class="file-meta-main">
+            <div class="file-icon font-icon">Aa</div>
+            <div class="file-details">
+              <div class="file-name" id="fontFilename">—</div>
+              <div class="file-sub" id="fontMetaDetails">—</div>
+            </div>
+          </div>
+          <div class="file-actions">
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="removeFontBtn">Remove</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right Column: Settings, Summary, Action, Progress & Download -->
+    <div class="right-column">
+
+      <!-- 5. Generation Settings & Summary Card -->
+      <section class="card glass-card sticky-panel" id="settingsCard">
+        <div class="card-header">
+          <div class="step-pill">Step 4</div>
+          <div>
+            <h2>Generation Settings</h2>
+            <p class="card-desc">Configure output naming and text fitting behavior.</p>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="filenamePrefix">Output Filename Prefix</label>
+          <input type="text" id="filenamePrefix" class="text-input" value="certificate" maxlength="40" placeholder="certificate" />
+          <span class="field-hint">Example: <code>certificate_Priya_Sharma.pdf</code></span>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="fontSizeOverride">Font Size (pt)</label>
+            <input type="number" id="fontSizeOverride" class="text-input" min="6" max="144" step="0.5" placeholder="Auto" />
+          </div>
+          <div class="form-group">
+            <label for="textColorInput">Text Color</label>
+            <div class="color-picker-wrap">
+              <input type="color" id="textColorInput" value="#1A1A1A" />
+              <span id="textColorHex">#1A1A1A</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="alignmentSelect">Alignment</label>
+            <select id="alignmentSelect" class="text-input">
+              <option value="center" selected>Center</option>
+              <option value="left">Left</option>
+              <option value="right">Right</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Font Style</label>
+            <div class="style-toggle-group">
+              <button type="button" class="style-btn" id="boldToggleBtn" aria-pressed="false" title="Bold"><strong>B</strong></button>
+              <button type="button" class="style-btn" id="italicToggleBtn" aria-pressed="false" title="Italic"><em>I</em></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="sampleNameInput">Live Preview Name</label>
+          <input type="text" id="sampleNameInput" class="text-input" value="Priya Sharma" placeholder="Priya Sharma" />
+        </div>
+
+        <div class="toggle-list">
+          <label class="toggle-item">
+            <input type="checkbox" id="preserveStyleCheck" checked />
+            <span>Preserve original placeholder size &amp; color</span>
+          </label>
+          <label class="toggle-item">
+            <input type="checkbox" id="autoFitCheck" checked />
+            <span>Auto-reduce font size for long names</span>
+          </label>
+        </div>
+
+        <!-- Summary Metrics -->
+        <div class="summary-box">
+          <h3>Batch Summary</h3>
+          <div class="summary-grid">
+            <div class="summary-row">
+              <span>Uploaded Template</span>
+              <strong id="sumTemplate">None</strong>
+            </div>
+            <div class="summary-row">
+              <span>Total Recipient Names</span>
+              <strong id="sumTotalNames">0</strong>
+            </div>
+            <div class="summary-row">
+              <span>Duplicate Names Removed</span>
+              <strong id="sumDuplicates">0</strong>
+            </div>
+            <div class="summary-row">
+              <span>Certificates Generated</span>
+              <strong id="sumGenerated" class="text-success">0</strong>
+            </div>
+            <div class="summary-row">
+              <span>Failed Generations</span>
+              <strong id="sumFailed" class="text-danger">0</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6. Generate Certificates Button -->
+        <button type="button" class="btn btn-primary btn-lg btn-block" id="generateBtn">
+          <span class="btn-label">Generate Certificates</span>
+        </button>
+
+        <!-- 7. Processing Progress Section -->
+        <div id="progressSection" class="progress-section hidden">
+          <div class="progress-header">
+            <span id="progressStatusText">Generating certificates...</span>
+            <span id="progressPercent">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progressBar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <p class="progress-detail" id="progressDetail">Preparing batch...</p>
+        </div>
+
+        <!-- 8. Generation Results Section -->
+        <div id="resultsSection" class="results-section hidden">
+          <div class="result-banner" id="resultBanner">
+            <div id="resultSummaryText">Generation complete.</div>
+          </div>
+          <div id="failuresBox" class="failures-box hidden">
+            <strong>Failed Recipients:</strong>
+            <ul id="failuresList"></ul>
+          </div>
+        </div>
+
+        <!-- 9. Download ZIP Section -->
+        <div id="downloadSection" class="download-section hidden">
+          <a id="downloadZipBtn" href="#" class="btn btn-success btn-lg btn-block" download>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>Download All Certificates (ZIP)</span>
+          </a>
+          <p class="download-note" id="downloadMetaNote">
+            Archives are retained securely per the configured retention policy.
+          </p>
+
+          <details id="individualPdfsBox" class="individual-pdfs-box hidden">
+            <summary>Download Individual PDFs (<span id="individualPdfsCount">0</span>)</summary>
+            <div id="individualPdfsList" class="individual-pdfs-list"></div>
+          </details>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container">
+      <p>Certificate Personalizer · Powered by Flask &amp; PyMuPDF · Ephemeral Local Processing</p>
+    </div>
+  </footer>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+</body>
+</html>
